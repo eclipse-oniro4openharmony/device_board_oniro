@@ -587,6 +587,19 @@ fi
 # base/startup/init/services/init/standard/init_cmds.c:DoMkSandbox.
 # ---------------------------------------------------------------------------
 echo "[init-chainload] handing off to OHOS init"
+
+# bluejay: keep OHOS's kmsg traffic off the 115200 Bd UART console.  OHOS
+# init and its services write every INFO line to /dev/kmsg (<6>); at this
+# baud rate the console falls behind, and the CPU that holds the console
+# lock prints the backlog with interrupts off.  The first install died that
+# way: a sysrq-l dump on top of the backlog kept CPU0 printing for 15 s
+# and the gs101 hard-lockup detector panicked.  Console level 4 prints
+# only errors (OHOS init's <3>) and worse; oopses and panics switch the
+# console to verbose themselves, and dmesg keeps everything.
+# `oniro.uart_verbose` on the cmdline keeps the full console.
+if [ "$HYBRIS_DEVICE" = "bluejay" ] && ! grep -qw 'oniro.uart_verbose' /proc/cmdline; then
+    echo 4 > /proc/sys/kernel/printk
+fi
 exec env OHOS_NATIVE_BOOT=1 chroot /root /system/bin/init --second-stage
 
 # Fallthrough — should never reach.
