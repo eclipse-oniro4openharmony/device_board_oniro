@@ -24,7 +24,7 @@
 # an unsubstituted placeholder means an X23-era build, where every new
 # per-device branch below must stay inert.
 HYBRIS_DEVICE="@HYBRIS_DEVICE@"
-case "$HYBRIS_DEVICE" in ansuz) ;; *) HYBRIS_DEVICE=x23 ;; esac
+case "$HYBRIS_DEVICE" in ansuz|bluejay) ;; *) HYBRIS_DEVICE=x23 ;; esac
 
 # ---------------------------------------------------------------------------
 # Stage -1 (ansuz) — recovery/charger passthrough.  On the Plinius the
@@ -82,6 +82,10 @@ echo "[init-chainload] starting"
 # served to the host by the device).  Falls back to /bin/sh.
 rescue() {
     echo "[init-chainload] FATAL: $1"
+    # busybox telnetd needs a pty for its shell; nothing has mounted devpts
+    # this early (it accepts and immediately closes the connection).
+    mkdir -p /dev/pts
+    mount -t devpts -o mode=0620 devpts /dev/pts 2>/dev/null
     if [ -f /scripts/panic/telnet ]; then
         echo "[init-chainload] starting USB telnet rescue"
         sh /scripts/panic/telnet
@@ -100,9 +104,68 @@ rescue() {
 # /lib/modules/$(uname -r) self-symlink first.  Passing full .ko paths
 # bypasses dep resolution and leaves UFS unloaded → no /dev/sdc*.
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Bring-up reboot timer.  `oniro.bringup_timer=<seconds>` on the cmdline
+# (kernel/bluejay/build_boot_img_chainload.sh sets it for bring-up images)
+# reboots to the bootloader after that long unless the booted system says
+# it is fine: `hdc shell touch /data/local/tmp/.bringup-ok` cancels it.  A
+# hung RAM boot on the single remote Pixel then comes back to fastboot
+# without a hand on the power key.  The timer runs in a child forked
+# before the chroot, so it keeps this initramfs as its root and sees the
+# OHOS /data at /root/data.
+# ---------------------------------------------------------------------------
+bringup_timer=$(sed -n 's/.*oniro\.bringup_timer=\([0-9]*\).*/\1/p' /proc/cmdline)
+if [ -n "$bringup_timer" ]; then
+    (
+        sleep "$bringup_timer"
+        if [ ! -e /root/data/local/tmp/.bringup-ok ]; then
+            echo "[init-chainload] bring-up timer: ${bringup_timer}s and no /data/local/tmp/.bringup-ok, rebooting to the bootloader" > /dev/kmsg
+            sync
+            if [ -x /bin/rebootbl ]; then
+                /bin/rebootbl bootloader
+            fi
+            echo b > /proc/sysrq-trigger
+        fi
+    ) &
+    echo "[init-chainload] bring-up timer armed: ${bringup_timer}s"
+fi
+
+# bluejay: first-stage modules exactly as the Ubuntu Touch port's
+# scripts/halium loads them (proven on this phone), but quiet: verbose
+# modprobe on the 115200 console took 40 s, quiet it takes 2.5 s.  The
+# stock vendor_boot ramdisk puts the .ko files flat in /lib/modules with a
+# modules.dep that kmod cannot use as is, so move them under the kernel
+# release and regenerate the dependency files with kmod's depmod
+# (/sbin/depmod is busybox).  fips140 is blacklisted by the port's
+# etc/modprobe.d/bluejay.conf.  The only first-stage firmware
+# (drv2624.bin) sits in /first_stage_ramdisk/lib/firmware, where the
+# kernel's default search path does not look.
+if [ "$HYBRIS_DEVICE" = "bluejay" ]; then
+    kver=$(uname -r)
+    [ -e /lib/firmware ] || ln -s /first_stage_ramdisk/lib/firmware /lib/firmware
+    if [ ! -e "/lib/modules/$kver" ]; then
+        mv /lib/modules "/lib/$kver" && mkdir /lib/modules \
+            && mv "/lib/$kver" "/lib/modules/$kver"
+    fi
+    mkdir -p /etc/modprobe.d
+    sed -e 's/blocklist/blacklist/g' "/lib/modules/$kver/modules.blocklist" \
+        >> /etc/modprobe.d/blacklist.conf 2>/dev/null
+    ln -sf /bin/kmod /sbin/depmod
+    ln -sf /bin/kmod /sbin/insmod
+    /sbin/depmod -a
+    n=0
+    while read line; do
+        set -- $line
+        [ -n "$1" ] || continue
+        [ "$1" = "#" ] && continue
+        /sbin/modprobe -b "$(basename "$1" .ko)" 2>/dev/null && n=$((n + 1))
+    done < "/lib/modules/$kver/modules.load"
+    echo "[init-chainload] loaded $n first-stage modules"
+fi
+
 cd /lib/modules
-ln -sf /lib/modules "/lib/modules/$(uname -r)" 2>/dev/null
-if [ -f modules.load ]; then
+[ "$HYBRIS_DEVICE" = "bluejay" ] || ln -sf /lib/modules "/lib/modules/$(uname -r)" 2>/dev/null
+if [ "$HYBRIS_DEVICE" != "bluejay" ] && [ -f modules.load ]; then
     while read line; do
         set -- $line
         [ "$1" = "#" ] && continue
@@ -146,7 +209,37 @@ modprobe syscon-reboot-mode 2>/dev/null || true
 cd /
 
 # Halt instead of silent reboot on any kernel panic — easier to diagnose.
-echo 0 > /proc/sys/kernel/panic 2>/dev/null
+# bluejay: the single remote unit has the UART for diagnosis and nobody at
+# the power key, so reboot after 10 s instead (the panic is on the UART).
+if [ "$HYBRIS_DEVICE" = "bluejay" ]; then
+    echo 10 > /proc/sys/kernel/panic 2>/dev/null
+else
+    echo 0 > /proc/sys/kernel/panic 2>/dev/null
+fi
+
+# ---------------------------------------------------------------------------
+# Logical partition names.  The Volla phones use slot a and the OHOS names
+# (system_a, vendor_a, …) plus halium_* for the Android blobs.  The Pixel
+# 6a keeps the stock vendor_b / vendor_dlkm_b in its slot b group, so the
+# OHOS partitions carry an ohos_ prefix there and the Halium vendor *is*
+# the stock vendor.  Its slot suffix comes from bootconfig only.
+# ---------------------------------------------------------------------------
+if [ "$HYBRIS_DEVICE" = "bluejay" ]; then
+    s=$(sed -n 's/^androidboot\.slot_suffix = "\(_[ab]\)"$/\1/p' /proc/bootconfig 2>/dev/null | tail -1)
+    [ -n "$s" ] || s=_b
+    echo "[init-chainload] slot suffix $s"
+    P_SYSTEM=ohos_system$s;   P_VENDOR=ohos_vendor$s
+    P_SYS_PROD=sys_prod$s;    P_CHIP_PROD=chip_prod$s
+    P_HSYSTEM=halium_system$s; P_HVENDOR=vendor$s
+    P_HVENDOR_DLKM=vendor_dlkm$s; P_HSYSTEM_DLKM=
+    P_HAPEX=halium_apex$s
+else
+    P_SYSTEM=system_a;        P_VENDOR=vendor_a
+    P_SYS_PROD=sys_prod_a;    P_CHIP_PROD=chip_prod_a
+    P_HSYSTEM=halium_system_a; P_HVENDOR=halium_vendor_a
+    P_HVENDOR_DLKM=halium_vendor_dlkm_a; P_HSYSTEM_DLKM=halium_system_dlkm_a
+    P_HAPEX=halium_apex_a
+fi
 
 # ---------------------------------------------------------------------------
 # Stage 2 — find `super` and unpack the logical partitions inside it.
@@ -180,14 +273,14 @@ dmsetup mknodes 2>/dev/null
 # is soft-required (no load-bearing params on it today) so it's not in the
 # wait loop, but we still try to mount it below.
 i=0
-while { [ ! -b /dev/mapper/system_a ] || [ ! -b /dev/mapper/vendor_a ] \
-        || [ ! -b /dev/mapper/sys_prod_a ]; } && [ "$i" -lt 50 ]; do
+while { [ ! -b /dev/mapper/$P_SYSTEM ] || [ ! -b /dev/mapper/$P_VENDOR ] \
+        || [ ! -b /dev/mapper/$P_SYS_PROD ]; } && [ "$i" -lt 50 ]; do
     sleep 0.1
     i=$((i + 1))
 done
-[ -b /dev/mapper/system_a ]   || rescue "system_a never appeared"
-[ -b /dev/mapper/vendor_a ]   || rescue "vendor_a never appeared"
-[ -b /dev/mapper/sys_prod_a ] || rescue "sys_prod_a never appeared"
+[ -b /dev/mapper/$P_SYSTEM ]   || rescue "$P_SYSTEM never appeared"
+[ -b /dev/mapper/$P_VENDOR ]   || rescue "$P_VENDOR never appeared"
+[ -b /dev/mapper/$P_SYS_PROD ] || rescue "$P_SYS_PROD never appeared"
 
 # ---------------------------------------------------------------------------
 # Stage 3 — mount OHOS system_a + vendor_a + sys_prod_a + chip_prod_a
@@ -202,7 +295,7 @@ done
 # const.security.developermode.state=true are set without a separate
 # `setparam` workaround in z_hdcd_autostart.cfg.
 # ---------------------------------------------------------------------------
-mount -t ext4 -o ro /dev/mapper/system_a /root || rescue "mount system_a failed"
+mount -t ext4 -o ro /dev/mapper/$P_SYSTEM /root || rescue "mount $P_SYSTEM failed"
 
 # ---------------------------------------------------------------------------
 # Stage 3a — Bug 8.18 sandbox-perm fix.
@@ -240,12 +333,12 @@ else
     echo "[init-chainload] remount rw for /android mkdir + sandbox chmod failed (non-fatal)"
 fi
 [ -d /root/vendor ] || mkdir -p /root/vendor 2>/dev/null
-mount -t ext4 -o ro /dev/mapper/vendor_a /root/vendor || rescue "mount vendor_a failed"
+mount -t ext4 -o ro /dev/mapper/$P_VENDOR /root/vendor || rescue "mount $P_VENDOR failed"
 [ -d /root/sys_prod ] || mkdir -p /root/sys_prod 2>/dev/null
-mount -t ext4 -o ro /dev/mapper/sys_prod_a /root/sys_prod || rescue "mount sys_prod_a failed"
+mount -t ext4 -o ro /dev/mapper/$P_SYS_PROD /root/sys_prod || rescue "mount $P_SYS_PROD failed"
 [ -d /root/chip_prod ] || mkdir -p /root/chip_prod 2>/dev/null
-mount -t ext4 -o ro /dev/mapper/chip_prod_a /root/chip_prod 2>/dev/null \
-    || echo "[init-chainload] mount chip_prod_a failed (non-fatal)"
+mount -t ext4 -o ro /dev/mapper/$P_CHIP_PROD /root/chip_prod 2>/dev/null \
+    || echo "[init-chainload] mount $P_CHIP_PROD failed (non-fatal)"
 
 # ---------------------------------------------------------------------------
 # Stage 3b — mount Halium system + vendor when their partitions are
@@ -265,7 +358,7 @@ mount_ro_probe() {
     return 1
 }
 
-if [ -b /dev/mapper/halium_system_a ] && [ -b /dev/mapper/halium_vendor_a ]; then
+if [ -b /dev/mapper/$P_HSYSTEM ] && [ -b /dev/mapper/$P_HVENDOR ]; then
     # halium_system_a is a dynamic-partition image with a Halium-style
     # FHS at its root (acct/, apex/, bin/, system/, vendor/, etc.).
     # The actual Android `/system` content (lib64/, bin/, …) lives in
@@ -276,25 +369,25 @@ if [ -b /dev/mapper/halium_system_a ] && [ -b /dev/mapper/halium_vendor_a ]; the
     #   - androidd (in its Halium NS) pivots into /android so Halium
     #     init finds itself at /system/bin/init (the inner system/
     #     becomes /system after pivot).
-    mount_ro_probe /dev/mapper/halium_system_a /root/android \
-        || echo "[init-chainload] mount halium_system_a failed (non-fatal)"
+    mount_ro_probe /dev/mapper/$P_HSYSTEM /root/android \
+        || echo "[init-chainload] mount $P_HSYSTEM failed (non-fatal)"
     # halium_vendor_a overmounts the partition's own /vendor dir, so the
     # Halium MTK HALs are visible at /android/vendor (OHOS PoV) and at
     # /vendor after androidd's pivot.
-    mount_ro_probe /dev/mapper/halium_vendor_a /root/android/vendor \
-        || echo "[init-chainload] mount halium_vendor_a failed (non-fatal)"
+    mount_ro_probe /dev/mapper/$P_HVENDOR /root/android/vendor \
+        || echo "[init-chainload] mount $P_HVENDOR failed (non-fatal)"
     # ansuz: the stock vendor keeps most driver modules (Mali GPU stack,
     # WiFi, camera…) in dedicated dlkm dynamic partitions; Android's
     # /vendor/lib/modules symlinks resolve into /vendor_dlkm.  Mount
     # them so androidd's Halium NS (and OHOS-side module loaders) see
     # the full module set.  Mount points exist in the android-rootfs.
-    if [ -b /dev/mapper/halium_vendor_dlkm_a ]; then
-        mount_ro_probe /dev/mapper/halium_vendor_dlkm_a /root/android/vendor_dlkm \
-            || echo "[init-chainload] mount halium_vendor_dlkm_a failed (non-fatal)"
+    if [ -b /dev/mapper/$P_HVENDOR_DLKM ]; then
+        mount_ro_probe /dev/mapper/$P_HVENDOR_DLKM /root/android/vendor_dlkm \
+            || echo "[init-chainload] mount $P_HVENDOR_DLKM failed (non-fatal)"
     fi
-    if [ -b /dev/mapper/halium_system_dlkm_a ]; then
-        mount_ro_probe /dev/mapper/halium_system_dlkm_a /root/android/system_dlkm \
-            || echo "[init-chainload] mount halium_system_dlkm_a failed (non-fatal)"
+    if [ -n "$P_HSYSTEM_DLKM" ] && [ -b /dev/mapper/$P_HSYSTEM_DLKM ]; then
+        mount_ro_probe /dev/mapper/$P_HSYSTEM_DLKM /root/android/system_dlkm \
+            || echo "[init-chainload] mount $P_HSYSTEM_DLKM failed (non-fatal)"
     fi
     # libhybris's bionic loader pulls libc.so etc. from /apex/com.android.runtime/
     # (the Android APEX path).  Without it composer_host SIGSEGVs early in its
@@ -303,9 +396,9 @@ if [ -b /dev/mapper/halium_system_a ] && [ -b /dev/mapper/halium_vendor_a ]; the
     #   - Halium 14 (ansuz): system/apex holds PACKED .apex files (useless as
     #     paths), so build_super_img.sh ships a halium_apex_a partition with
     #     the extracted runtime + vndk.v34 payload trees — mount that instead.
-    if [ -b /dev/mapper/halium_apex_a ]; then
-        mount_ro_probe /dev/mapper/halium_apex_a /root/apex \
-            || echo "[init-chainload] mount halium_apex_a failed"
+    if [ -b /dev/mapper/$P_HAPEX ]; then
+        mount_ro_probe /dev/mapper/$P_HAPEX /root/apex \
+            || echo "[init-chainload] mount $P_HAPEX failed"
     elif [ -d /root/android/system/apex ]; then
         mount --bind /root/android/system/apex /root/apex 2>/dev/null \
             || echo "[init-chainload] bind /android/system/apex→/apex failed"
@@ -339,7 +432,7 @@ if [ -b /dev/mapper/halium_system_a ] && [ -b /dev/mapper/halium_vendor_a ]; the
             || echo "[init-chainload] bind vendor/lib64/egl failed"
     fi
 else
-    echo "[init-chainload] halium_{system,vendor}_a absent — graphics disabled"
+    echo "[init-chainload] $P_HSYSTEM / $P_HVENDOR absent — graphics disabled"
 fi
 
 [ -x /root/system/bin/init ] || rescue "/root/system/bin/init missing — wrong partition?"
