@@ -32,6 +32,10 @@
 #                       bump: vendor_dlkm in super and the dtbo must be the
 #                       same generation as the kernel modules.
 #
+#   bluejay Google Pixel 6a (bluejay) — gs101, Halium 16, slot b only.  A
+#     different flow, through fastbootd: see flash_bluejay below and
+#     `flash-native.sh --help`.
+#
 # `super` carries the OHOS partitions *and* the Halium ones, and its LP
 # geometry is per-device: flash only a super.img produced by the matching
 # kernel/<device>/build_super_img.sh.
@@ -84,6 +88,10 @@ WIPE_PARTS="userdata"
 REBOOT=1
 DRY_RUN=0
 FIRMWARE=0
+BJ_PARTS=""
+BJ_DELETE_UT=0
+BJ_BOOT=ram
+BJ_STOCK_BOOT=1
 declare -a IMAGE_OVERRIDES=()
 
 usage() {
@@ -95,6 +103,8 @@ Flash a native-boot OHOS build to a hybris_generic device in LK fastboot.
 Devices:
   x23   | vidofnir   Volla Phone X23      super, boot_a, [vendor_boot_a]
   ansuz | plinius    Volla Phone Plinius  super, boot_a, init_boot_a, vendor_boot_a
+  bluejay | pixel6a  Google Pixel 6a      logical partitions in fastbootd, boot_b;
+                     options of its own, see the end of this text
 
 Options:
   -d, --device NAME        device to flash                    (env HYBRIS_DEVICE)
@@ -140,6 +150,33 @@ Examples:
 
   # after a firmware pin bump: firmware set + OS images, clean /data
   ./flash-native.sh -d ansuz --firmware --wipe
+
+Google Pixel 6a (-d bluejay).  Slot b only, stock firmware kept.  Starts in
+the bootloader's fastboot.  Steps, each skippable:
+  1. boot_b <- the stock factory boot.img (fastbootd lives in its recovery
+     path; a Halium boot.img on boot_b cannot reach fastbootd)
+  2. reboot to fastbootd; create/resize and flash every partition of
+     out/hybris_generic/bluejay/partitions/manifest (build_partition_imgs.sh)
+  3. back to the bootloader; --wipe: erase userdata (and metadata with
+     --wipe=userdata,metadata)
+  4. RAM-boot, flash or leave boot_b
+Options for bluejay:
+      --parts LIST         logical partitions to flash (default: all in the
+                           manifest); --parts none skips fastbootd
+      --delete-ut          delete Ubuntu Touch's system_b first (needed once:
+                           the OHOS partitions do not fit next to it)
+      --boot ram|flash|none  ram (default): fastboot boot the chainload image;
+                           flash: write it to boot_b and reboot; none: stay
+      --no-stock-boot      skip step 1 (boot_b already holds the stock image)
+      -w, --wipe[=LIST]    userdata and/or metadata only
+  -r, -s, -n as above.  Never touched: slot a, vendor_b, vendor_dlkm_b, and
+  every physical partition except boot_b, userdata and metadata.
+  # first install over Ubuntu Touch
+  ./flash-native.sh -d bluejay --remote frankpi --delete-ut --wipe=userdata,metadata
+  # update one partition
+  ./flash-native.sh -d bluejay --remote frankpi --parts ohos_system_b --no-stock-boot
+  # RAM boot only
+  ./flash-native.sh -d bluejay --remote frankpi --parts none --no-stock-boot
 EOF
 }
 
@@ -166,6 +203,12 @@ while [[ $# -gt 0 ]]; do
         --no-reboot)     REBOOT=0; shift ;;
         --firmware)      FIRMWARE=1; shift ;;
         -n|--dry-run)    DRY_RUN=1; shift ;;
+        --parts)         need_val "$@"; BJ_PARTS="$2"; shift 2 ;;
+        --parts=*)       BJ_PARTS="${1#*=}"; shift ;;
+        --delete-ut)     BJ_DELETE_UT=1; shift ;;
+        --boot)          need_val "$@"; BJ_BOOT="$2"; shift 2 ;;
+        --boot=*)        BJ_BOOT="${1#*=}"; shift ;;
+        --no-stock-boot) BJ_STOCK_BOOT=0; shift ;;
         -h|--help)       usage; exit 0 ;;
         *)               echo "Unknown argument: $1" >&2; echo >&2; usage >&2; exit 2 ;;
     esac
@@ -202,16 +245,28 @@ case "$DEVICE" in
         add_artifact init_boot_a   "$OUT/init_boot-chainload.img"            required
         add_artifact vendor_boot_a "$OUT/vendor_boot-ohos.img"               required
         ;;
+    bluejay|pixel6a)
+        DEVICE="bluejay"
+        DEVICE_LABEL="Google Pixel 6a (bluejay)"
+        ;;
     "")
-        die "no device selected — pass -d x23 or -d ansuz (or set HYBRIS_DEVICE)"
+        die "no device selected — pass -d x23, -d ansuz or -d bluejay (or set HYBRIS_DEVICE)"
         ;;
     *)
-        die "unknown device '$DEVICE' — known: x23 (vidofnir), ansuz (plinius)"
+        die "unknown device '$DEVICE' — known: x23 (vidofnir), ansuz (plinius), bluejay (pixel6a)"
         ;;
 esac
 
 (( ! FIRMWARE )) || [[ "$DEVICE" == "ansuz" ]] || die "--firmware is ansuz-only"
+if [[ "$DEVICE" != bluejay ]]; then
+    [[ -z "$BJ_PARTS" && $BJ_DELETE_UT == 0 && $BJ_BOOT == ram && $BJ_STOCK_BOOT == 1 ]] \
+        || die "--parts, --delete-ut, --boot and --no-stock-boot are bluejay-only"
+else
+    [[ -z "$ONLY" && ${#IMAGE_OVERRIDES[@]} == 0 ]] \
+        || die "bluejay: use --parts instead of --only/--image"
+fi
 
+if [[ "$DEVICE" != bluejay ]]; then
 # --image PART=PATH overrides
 for ov in ${IMAGE_OVERRIDES[@]+"${IMAGE_OVERRIDES[@]}"}; do
     [[ "$ov" == *=* ]] || die "--image expects PART=PATH, got '$ov'"
@@ -269,6 +324,8 @@ if (( ${#PART[@]} )); then
 fi
 (( ${#keep_part[@]} || WIPE )) || die "nothing to flash"
 PART=(${keep_part[@]+"${keep_part[@]}"}); IMG=(${keep_img[@]+"${keep_img[@]}"})
+
+fi  # not bluejay
 
 # ---------------------------------------------------------------------------
 # Command plumbing — everything below runs either locally or over ssh.
@@ -345,6 +402,199 @@ if (( ! DRY_RUN )); then
         fb_query devices | grep -q "^$SERIAL[[:space:]]" \
             || die "serial '$SERIAL' is not in fastboot${REMOTE:+ behind $REMOTE}"
     fi
+fi
+
+# ---------------------------------------------------------------------------
+# Google Pixel 6a (bluejay)
+# ---------------------------------------------------------------------------
+# The only partitions this may write, erase, create, resize or delete (plus
+# deleting Ubuntu Touch's system_b).  The stock vendor_b / vendor_dlkm_b,
+# slot a, the bootloader, modem, efs, persist, devinfo, vbmeta, vendor_boot
+# and dtbo are never named here, and no slot or lock command is sent.
+BJ_ALLOWED=" boot_b ohos_system_b ohos_vendor_b sys_prod_b chip_prod_b halium_system_b halium_apex_b userdata metadata "
+BJ_DIR="$OUT/bluejay"
+BJ_STOCK_BOOT_IMG="$OHOS_ROOT/device/board/oniro/hybris_generic/halium-blobs/bluejay/factory/boot.img"
+BJ_CHAINLOAD="$BJ_DIR/boot-chainload.img"
+
+bj_fb() {                   # fastboot with the partition guard
+    local verb="$1" target="${2:-}"
+    case "$verb" in
+        flash|erase|create-logical-partition|resize-logical-partition)
+            [[ "$BJ_ALLOWED" == *" $target "* ]] \
+                || die "refusing '$verb $target': not on the bluejay allowlist" ;;
+        delete-logical-partition)
+            [[ "$target" == system_b || ( "$BJ_ALLOWED" == *" $target "* && "$target" != boot_b ) ]] \
+                || die "refusing '$verb $target': not on the bluejay allowlist" ;;
+        boot|reboot|reboot-bootloader) ;;
+        *) die "refusing fastboot '$verb' on bluejay" ;;
+    esac
+    fb "$@"
+}
+
+# bj_var NAME — a getvar value (empty in dry-run).
+bj_var() {
+    (( DRY_RUN )) && return 0
+    fb_query ${SERIAL:+-s "$SERIAL"} getvar "$1" 2>/dev/null | sed -n "s/^$1: *//p" | head -1
+}
+
+# bj_wait yes|no — wait until fastbootd (yes) or the bootloader (no) answers.
+bj_wait() {
+    local want="$1" i
+    if (( DRY_RUN )); then echo "+ (wait for is-userspace: $want)"; return 0; fi
+    for i in $(seq 1 90); do
+        [[ "$(bj_var is-userspace)" == "$want" ]] && return 0
+        sleep 2
+    done
+    die "timed out waiting for is-userspace: $want"
+}
+
+# bj_flash PART IMAGE — stage it on the relay host (one at a time: the Pi's
+# /tmp is a small tmpfs), flash, drop it.
+bj_flash() {
+    local src="$2"
+    if [[ -n "$REMOTE" ]]; then
+        src="$REMOTE_DIR/$1.img"
+        sh_remote mkdir -p "$REMOTE_DIR"
+        run scp -q "$2" "$REMOTE:$src"
+    fi
+    bj_fb flash "$1" "$src"
+    if [[ -n "$REMOTE" ]]; then sh_remote rm -f "$src"; fi
+}
+
+flash_bluejay() {
+    local MANIFEST="$BJ_DIR/partitions/manifest"
+    local -a names=() sizes=() files=()
+    local n sz f w i
+    if [[ "$BJ_PARTS" != none ]]; then
+        [[ -f "$MANIFEST" ]] || die "$MANIFEST missing — run kernel/bluejay/build_partition_imgs.sh"
+        while read -r n sz f; do
+            if [[ -z "$BJ_PARTS" || ",$BJ_PARTS," == *",$n,"* ]]; then
+                [[ -f "$BJ_DIR/partitions/$f" ]] || die "$BJ_DIR/partitions/$f missing"
+                names+=("$n"); sizes+=("$sz"); files+=("$BJ_DIR/partitions/$f")
+            fi
+        done < "$MANIFEST"
+        if [[ -n "$BJ_PARTS" ]]; then
+            IFS=',' read -r -a want <<< "$BJ_PARTS"
+            for w in "${want[@]}"; do
+                [[ " ${names[*]} " == *" $w "* ]] || die "--parts: '$w' is not in $MANIFEST"
+            done
+        fi
+    fi
+    # Check every name before the first command, not when its turn comes.
+    for n in ${names[@]+"${names[@]}"}; do
+        [[ "$BJ_ALLOWED" == *" $n "* && "$n" != boot_b && "$n" != userdata && "$n" != metadata ]] \
+            || die "$MANIFEST names '$n', which is not an OHOS/Halium logical partition"
+    done
+    case "$BJ_BOOT" in
+        ram|flash) [[ -f "$BJ_CHAINLOAD" ]] \
+            || die "$BJ_CHAINLOAD missing — run kernel/bluejay/build_boot_img_chainload.sh" ;;
+        none) ;;
+        *) die "--boot takes ram, flash or none" ;;
+    esac
+    (( ! BJ_STOCK_BOOT )) || [[ -f "$BJ_STOCK_BOOT_IMG" ]] \
+        || die "$BJ_STOCK_BOOT_IMG missing — run utils/host/pull-halium-blobs.sh -d bluejay"
+    for w in ${WIPE_LIST[@]+"${WIPE_LIST[@]}"}; do
+        [[ "$w" == userdata || "$w" == metadata ]] || die "bluejay: --wipe takes userdata and/or metadata only"
+    done
+
+    # Pre-flight: the bootloader's fastboot, unlocked, slot b.
+    if (( ! DRY_RUN )); then
+        [[ "$(bj_var is-userspace)" == no ]] || die "start from the bootloader's fastboot, not fastbootd"
+        [[ "$(bj_var unlocked)" == yes ]] || die "the bootloader is not unlocked"
+        [[ "$(bj_var current-slot)" == b ]] || die "current slot is not b — this script never changes slots"
+    fi
+
+    echo "Device:   bluejay — $DEVICE_LABEL, slot b"
+    if [[ -n "$REMOTE" ]]; then
+        echo "fastboot: on $REMOTE over ssh${SERIAL:+ [-s $SERIAL]}"
+    else
+        echo "fastboot: local${SERIAL:+ [-s $SERIAL]}"
+    fi
+    if (( ${#names[@]} || BJ_DELETE_UT )) && (( BJ_STOCK_BOOT )); then
+        echo "boot_b:   <- stock $BJ_STOCK_BOOT_IMG (for fastbootd)"
+    fi
+    (( ! BJ_DELETE_UT )) || echo "Delete:   system_b (the Ubuntu Touch rootfs)"
+    if (( ${#names[@]} )); then
+        echo "Logical partitions, in fastbootd:"
+        for i in "${!names[@]}"; do
+            printf '  %-16s %5d MiB <- %s (%s)\n' "${names[$i]}" $(( sizes[i] >> 20 )) \
+                "${files[$i]}" "$(human "${files[$i]}")"
+        done
+    fi
+    (( ! WIPE )) || echo "Wiping:   ${WIPE_LIST[*]} — ALL user data on the device is lost"
+    case "$BJ_BOOT" in
+        ram)   echo "Boot:     RAM boot of $BJ_CHAINLOAD" ;;
+        flash) echo "Boot:     boot_b <- $BJ_CHAINLOAD, then reboot" ;;
+        none)  echo "Boot:     none, left in the bootloader" ;;
+    esac
+    echo
+
+    if (( ${#names[@]} || BJ_DELETE_UT )); then
+        if (( BJ_STOCK_BOOT )); then
+            echo "==> boot_b <- stock boot.img"
+            bj_flash boot_b "$BJ_STOCK_BOOT_IMG"
+        fi
+        echo "==> Rebooting to fastbootd"
+        bj_fb reboot fastboot
+        bj_wait yes
+        if (( ! DRY_RUN )); then
+            mkdir -p "$BJ_DIR"
+            fb_query ${SERIAL:+-s "$SERIAL"} getvar all > "$BJ_DIR/getvar-all-fastbootd.txt" 2>&1 || true
+            echo "    getvar all saved to $BJ_DIR/getvar-all-fastbootd.txt"
+            [[ "$(bj_var current-slot)" == b ]] || die "fastbootd reports a slot other than b"
+        fi
+        if (( BJ_DELETE_UT )); then
+            echo "==> Deleting system_b (Ubuntu Touch)"
+            if (( DRY_RUN )) || [[ "$(bj_var is-logical:system_b)" == yes ]]; then
+                bj_fb delete-logical-partition system_b
+            else
+                echo "    no system_b"
+            fi
+        fi
+        for i in "${!names[@]}"; do
+            echo "==> [$((i + 1))/${#names[@]}] ${names[$i]}"
+            if (( DRY_RUN )) || [[ "$(bj_var "is-logical:${names[$i]}")" == yes ]]; then
+                bj_fb resize-logical-partition "${names[$i]}" "${sizes[$i]}"
+            else
+                bj_fb create-logical-partition "${names[$i]}" "${sizes[$i]}"
+            fi
+            bj_flash "${names[$i]}" "${files[$i]}"
+        done
+        echo "==> Back to the bootloader"
+        bj_fb reboot-bootloader
+        bj_wait no
+    fi
+
+    for w in ${WIPE_LIST[@]+"${WIPE_LIST[@]}"}; do
+        echo "==> Erasing $w"
+        bj_fb erase "$w"
+    done
+
+    case "$BJ_BOOT" in
+        ram)
+            echo "==> RAM boot (boot_b is not changed)"
+            if [[ -n "$REMOTE" ]]; then
+                sh_remote mkdir -p "$REMOTE_DIR"
+                run scp -q "$BJ_CHAINLOAD" "$REMOTE:$REMOTE_DIR/boot-chainload.img"
+                bj_fb boot "$REMOTE_DIR/boot-chainload.img"
+                sh_remote rm -f "$REMOTE_DIR/boot-chainload.img"
+            else
+                bj_fb boot "$BJ_CHAINLOAD"
+            fi ;;
+        flash)
+            echo "==> boot_b <- $BJ_CHAINLOAD"
+            bj_flash boot_b "$BJ_CHAINLOAD"
+            bj_fb reboot ;;
+        none)
+            echo "==> Done — left in the bootloader's fastboot" ;;
+    esac
+}
+
+if [[ "$DEVICE" == bluejay ]]; then
+    declare -a WIPE_LIST=()
+    if (( WIPE )); then IFS=',' read -r -a WIPE_LIST <<< "$WIPE_PARTS"; fi
+    flash_bluejay
+    exit 0
 fi
 
 # ---------------------------------------------------------------------------
