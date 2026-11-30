@@ -124,25 +124,9 @@ fi
 python3 "$HERE/dtb_restore_labels.py" "$KERNEL_TREE/volla-ansuz.dtb" ${DTBO_CHECK[@]+"${DTBO_CHECK[@]}"}
 
 if [ "$MODE" != "--baseline" ]; then
-    # ohos-adaptation.patch owns drivers/ + include/; hmdfs.patch owns
-    # fs/hmdfs/ and two anchor hunks in fs/Kconfig + fs/Makefile.  The two
-    # never touch the same file, so order does not matter.  The staged
-    # patches (2026-08-02) were diffed against a tree with the first two
-    # applied, so they must come AFTER them: ohos-fs-staged owns
-    # fs/{sharefs,epfs,dec} + anchors + one selinux SE_SBGENFS line;
-    # ohos-dfx-staged owns drivers/staging/{hisysevent,zerohung,hungtask,
-    # blackbox,ucollection} + anchors + include/dfx + blackbox headers +
-    # the kernel/hung_task.c handoff hunks.
-    # ohos-usb-f-generic owns drivers/usb/gadget/function/{f_generic.c,
-    # u_generic.h} (OHOS linux-6.6, ported to 6.1: class_create arity,
-    # devnode signature, -Werror fixes) + anchors in the gadget Kconfig and
-    # function Makefile: the FunctionFS variant the HDF USB function DDK
-    # drives for MTP/PTP.
-    for p in ohos-adaptation hmdfs ohos-fs-staged ohos-dfx-staged ohos-usb-f-generic; do
-        echo "Applying $p.patch..."
-        git -C "$KERNEL_SRC" apply --whitespace=nowarn "$HERE/patches/kernel-source/$p.patch"
-    done
-    cp "$HERE/config/openharmony.config" "$KERNEL_SRC/arch/arm64/configs/openharmony.config"
+    # The OHOS patches and config fragment are shared with the Pixel 6a
+    # (same kernel branch and version): ../gki-6.1/.
+    "$HERE/../gki-6.1/apply-ohos.sh" "$KERNEL_SRC"
     sed -i 's/^deviceinfo_kernel_defconfig=.*/deviceinfo_kernel_defconfig="gki_defconfig halium.config openharmony.config"/' \
         "$KERNEL_TREE/deviceinfo"
 fi
