@@ -1,0 +1,50 @@
+From 55156ec624053c1b6fd080ef6df9eb91581dff3b Mon Sep 17 00:00:00 2001
+From: Francesco Pham <francesco.pham1@h-partners.com>
+Date: Mon, 30 Nov 2026 15:47:14 +0000
+Subject: [PATCH] render_service: keep a virtual screen's RSSurface across
+ frames under GL
+
+With OpenGL, RequestFramesForAllSurfaces built a new RSSurface, and so a
+new EGL window surface, for every frame of a virtual screen. Destroying it
+disconnects the producer, so the consumer (a screen recorder's encoder)
+dropped and reallocated its buffers every frame. Use the cached virtual
+surface for GL too, as the Vulkan path already does.
+
+On the Plinius Plus, screen capture at 1080x2400 while scrolling went from
+about 48 to 51 fps with this change alone, and to 83 fps on Settings
+together with the cached CPU mapping in the hybris_generic buffer VDI.
+
+Change-Id: I48f9807dcf90ccbb8a0db631152ea2d58733d28d
+Signed-off-by: Francesco Pham <francesco.pham1@h-partners.com>
+---
+ .../rs_uni_render_virtual_processor.cpp             | 13 ++++++-------
+ 1 file changed, 6 insertions(+), 7 deletions(-)
+
+diff --git a/rosen/modules/render_service/core/pipeline/render_thread/rs_uni_render_virtual_processor.cpp b/rosen/modules/render_service/core/pipeline/render_thread/rs_uni_render_virtual_processor.cpp
+index 27a64457b9..6fc137e32a 100644
+--- a/rosen/modules/render_service/core/pipeline/render_thread/rs_uni_render_virtual_processor.cpp
++++ b/rosen/modules/render_service/core/pipeline/render_thread/rs_uni_render_virtual_processor.cpp
+@@ -781,14 +781,13 @@ void RSUniRenderVirtualProcessor::RequestFramesForAllSurfaces(
+             continue;
+         }
+ 
++        // Keep the RSSurface (and with GL its EGL window surface) across
++        // frames for GL too.  RequestFrame(sptr<Surface>) builds a new one
++        // every frame; destroying it disconnects the producer, so the
++        // consumer (a screen recorder's encoder) drops and reallocates its
++        // buffers every frame.
+         std::unique_ptr<RSRenderFrame> frame;
+-#ifdef RS_ENABLE_GL
+-        if (RSSystemProperties::GetGpuApiType() == GpuApiType::OPENGL) {
+-            frame = renderEngine_->RequestFrame(config.surface, renderFrameConfig_, forceCPU_, false,
+-                frameContextConfig);
+-        }
+-#endif
+-        if (frame == nullptr) {
++        {
+             uint64_t pSurfaceUniqueId = config.surface->GetUniqueId();
+             auto rsSurface = screenDrawable.GetVirtualSurface(pSurfaceUniqueId);
+             if (rsSurface == nullptr) {
+-- 
+2.50.1
+
