@@ -394,7 +394,10 @@ fi
 
 if (( ! DRY_RUN )); then
     devs="$(fb_query devices || true)"
-    devs="$(grep -c 'fastboot' <<< "$devs" || true)"
+    # One "<serial><TAB><description>" line per device.  The description is
+    # "fastboot" with platform-tools, but some builds (Debian's 34.0.5 on the
+    # Pi rig) print the USB product string there instead.
+    devs="$(grep -cE '^[[:alnum:]]+[[:space:]]' <<< "$devs" || true)"
     (( devs > 0 )) || die "no device in fastboot${REMOTE:+ behind $REMOTE} — reboot the phone into LK fastboot first:
   from OHOS: hdc shell \"param set ohos.startup.powerctrl reboot,bootloader\"
   by hand:   power off, hold Vol-Down + Power, select \`fastboot\`"
@@ -448,11 +451,27 @@ bj_wait() {
     die "timed out waiting for is-userspace: $want"
 }
 
-# bj_flash PART IMAGE — stage it on the relay host (one at a time: the Pi's
-# /tmp is a small tmpfs), flash, drop it.
+# bj_flash PART IMAGE — stage it on the relay host, then flash it.  The
+# rig's relay reaches this host over WiFi (about 1 MB/s), so the staged
+# images stay in $REMOTE_DIR/cache and the next run sends only what changed
+# (rsync delta + compression; a rebuilt system image differs in a few
+# blocks).  The cache holds about 2.4 GB on the relay's tmpfs; without
+# rsync on both ends it falls back to scp and drops the file afterwards.
 bj_flash() {
     local src="$2"
     if [[ -n "$REMOTE" ]]; then
+        if command -v rsync > /dev/null && ssh "$REMOTE" 'command -v rsync' > /dev/null 2>&1; then
+            src="$REMOTE_DIR/cache/$1.img"
+            sh_remote mkdir -p "$REMOTE_DIR/cache"
+            if (( DRY_RUN )); then
+                run rsync -z --inplace --no-whole-file --stats "$2" "$REMOTE:$src"
+            else
+                rsync -z --inplace --no-whole-file --stats "$2" "$REMOTE:$src" \
+                    | grep -E '^(Total bytes sent|Total file size)' || true
+            fi
+            bj_fb flash "$1" "$src"
+            return
+        fi
         src="$REMOTE_DIR/$1.img"
         sh_remote mkdir -p "$REMOTE_DIR"
         run scp -q "$2" "$REMOTE:$src"
