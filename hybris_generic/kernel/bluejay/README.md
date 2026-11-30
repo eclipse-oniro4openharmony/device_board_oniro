@@ -13,6 +13,34 @@ ones the Plinius uses ([../gki-6.1/](../gki-6.1/README.md)). Plan:
 |---|---|
 | `build_kernel.sh` | port repo, build tools and kernel at their pins → port patches → `../gki-6.1/apply-ohos.sh` → port `build.sh -k` → KMI gate (`tools/kmi-check.py` against `kmi/stock-module-versions.tsv`) → `kernel/linux/google-bluejay/out-ohos/` |
 | `build_kernel.sh --baseline` | the same without the OHOS changes → `out-baseline/`. Its `boot.img` is the Ubuntu Touch image, the reference for the B1 gate |
+| `build_boot_img_chainload.sh` | `out-ohos/boot.img` → `out/hybris_generic/bluejay/boot-chainload.img`: `/init` = `launcher/init-chainload.sh` (device `bluejay`, Halium init kept as `/init.halium`), `/bin/rebootbl` (`launcher/rebootbl.c`), cmdline = the port's without `systempart=` + `ohos.boot.hardware=bluejay lsm=selinux log_buf_len=4M oniro.bringup_timer=600` (`BRINGUP_TIMER=0` drops the timer), AVB hash footer for the 64 MiB `boot` |
+| `build_partition_imgs.sh` | sparse images + `manifest` in `out/hybris_generic/bluejay/partitions/` for `ohos_system_b`, `ohos_vendor_b`, `sys_prod_b`, `chip_prod_b`, `halium_system_b` (from `utils/host/pull-halium-blobs.sh -d bluejay`) and `halium_apex_b` (flattened runtime, i18n, vndk.v34); checks the slot b budget of `super` |
+
+## Install and boot
+
+The stock firmware stays (slot b, `vendor_b`, `vendor_dlkm_b`,
+`vendor_boot`, `dtbo`). `utils/host/flash-native.sh -d bluejay` works in
+fastbootd: the stock `boot.img` goes to `boot_b` first (fastbootd runs from
+its recovery path), the logical partitions are created and flashed one at
+a time, and the chainload image is RAM-booted (`--boot ram`, the default
+during bring-up) or flashed (`--boot flash`). `--help` lists the options;
+`-n` prints the commands.
+
+```bash
+utils/host/pull-halium-blobs.sh -d bluejay
+kernel/bluejay/build_kernel.sh
+kernel/bluejay/build_boot_img_chainload.sh
+# build hybris_generic, then
+kernel/bluejay/build_partition_imgs.sh
+utils/host/flash-native.sh -d bluejay --remote frankpi --delete-ut --wipe=userdata,metadata
+```
+
+With `boot_b` holding the stock image a plain reboot does not reach OHOS:
+every boot is a RAM boot from the bootloader until our image is flashed.
+The bring-up timer sends a boot that does not create
+`/data/local/tmp/.bringup-ok` back to fastboot after 600 s, and a kernel
+panic reboots after 10 s. On a fatal chainload error the Halium NCM rescue
+comes up: telnet to 192.168.2.15 from the USB host.
 
 Before the first build, fetch the inputs once:
 
