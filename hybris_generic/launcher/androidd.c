@@ -1088,6 +1088,76 @@ static void selinux_overlays(void)
 }
 
 /* -------------------------------------------------------------------------
+ * Halium overlay: files the device port lays over the guest's own
+ * -------------------------------------------------------------------------
+ * A partition that must stay stock (the Pixel 6a's vendor_b is the factory
+ * image) cannot carry the Ubuntu Touch port's Android-side fixes, so
+ * pull-halium-blobs.sh puts them in the Halium system image under
+ * /halium-overlay/<path>, the layout of UT's /usr/share/halium-overlay, and
+ * this lays them over /<path> the way lxc-android-config does:
+ *   - a directory holding a `.halium-overlay-dir` marker becomes an
+ *     overlayfs of itself over the guest's directory (files may be added,
+ *     e.g. extra vendor rc files);
+ *   - any other file is bind-mounted over an existing guest file.
+ * Runs after the chroot, so paths are the container's own.  Devices
+ * without /halium-overlay are untouched.
+ */
+#define HALIUM_OVERLAY "/halium-overlay"
+
+static void halium_overlay_dir(const char *rel)
+{
+    char src[PATH_MAX], dst[PATH_MAX];
+    snprintf(src, sizeof src, HALIUM_OVERLAY "%s", rel);
+    snprintf(dst, sizeof dst, "%s", rel[0] ? rel : "/");
+
+    char marker[PATH_MAX];
+    snprintf(marker, sizeof marker, "%s/.halium-overlay-dir", src);
+    if (access(marker, F_OK) == 0) {
+        char opts[2 * PATH_MAX + 16];
+        snprintf(opts, sizeof opts, "lowerdir=%s:%s", src, dst);
+        if (mount("halium-overlay", dst, "overlay", MS_RDONLY, opts) < 0)
+            logmsg("halium overlay: overlayfs on %s: %s", dst, strerror(errno));
+        else
+            logmsg("halium overlay: overlayfs on %s", dst);
+        return;
+    }
+
+    DIR *d = opendir(src);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
+            continue;
+        char child[PATH_MAX];
+        snprintf(child, sizeof child, "%s/%s", rel, e->d_name);
+        char csrc[PATH_MAX], cdst[PATH_MAX];
+        snprintf(csrc, sizeof csrc, HALIUM_OVERLAY "%s", child);
+        snprintf(cdst, sizeof cdst, "%s", child);
+        struct stat st;
+        if (lstat(csrc, &st) < 0)
+            continue;
+        if (S_ISDIR(st.st_mode)) {
+            halium_overlay_dir(child);
+        } else if (S_ISREG(st.st_mode)) {
+            if (access(cdst, F_OK) < 0)
+                logmsg("halium overlay: %s has no guest file to cover", cdst);
+            else if (mount(csrc, cdst, NULL, MS_BIND, NULL) < 0)
+                logmsg("halium overlay: bind %s: %s", cdst, strerror(errno));
+            else
+                logmsg("halium overlay: %s", cdst);
+        }
+    }
+    closedir(d);
+}
+
+static void halium_overlay(void)
+{
+    struct stat st;
+    if (stat(HALIUM_OVERLAY, &st) == 0 && S_ISDIR(st.st_mode))
+        halium_overlay_dir("");
+}
+
+/* -------------------------------------------------------------------------
  * Child: Halium-NS setup + exec /system/bin/init
  * -------------------------------------------------------------------------
  * Runs in the child after clone(2).  Has its own PID/mount/UTS NSes but
@@ -1624,6 +1694,9 @@ static int child_main(void *arg)
         }
     }
 
+    /* Before selinux_overlays(): an overlayfs mounted on a directory would
+     * hide the file binds that one makes inside it. */
+    halium_overlay();
     selinux_overlays();
 
     /* /system/bin/init is Halium's stage-2 init binary.  Halium 12's

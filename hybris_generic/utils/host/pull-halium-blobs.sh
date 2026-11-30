@@ -356,7 +356,9 @@ pull_ansuz() {
 #   /halium-overlay/vendor/...           the port's vendor overlay (patched
 #       vndservicemanager and its rc, the USB gadget HAL disabled, the rfkill
 #       module loader, bpf.progs_loaded).  vendor_b is never written, so
-#       androidd binds these over /vendor (phase B4).
+#       androidd lays these over /vendor: files are bind-mounted, and
+#       vendor/etc/init, which carries UT's .halium-overlay-dir marker,
+#       becomes an overlayfs (androidd.c, halium_overlay()).
 # Every replaced or added file gets the owner, mode and SELinux label of
 # its stock counterpart.
 pull_bluejay() {
@@ -459,7 +461,7 @@ pull_bluejay() {
         mkd /halium-overlay/vendor/etc/init 755 0 2000 u:object_r:vendor_configs_file:s0
         put "$OV/vendor/bin/vndservicemanager" /halium-overlay/vendor/bin vndservicemanager 100755 0 2000 u:object_r:vndservicemanager_exec:s0
         local rc
-        for rc in "$OV"/vendor/etc/init/*.rc; do
+        for rc in "$OV"/vendor/etc/init/*.rc "$OV"/vendor/etc/init/.halium-overlay-dir; do
             put "$rc" /halium-overlay/vendor/etc/init "$(basename "$rc")" 100644 0 0 u:object_r:vendor_configs_file:s0
         done
         debugfs -w -f "$CMDS" "$IMG" > "$W/debugfs.log" 2>&1
