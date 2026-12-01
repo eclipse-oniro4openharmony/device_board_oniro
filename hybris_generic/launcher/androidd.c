@@ -1309,10 +1309,21 @@ static int child_main(void *arg)
      * /dev/mali0 is a single character device; /dev/dri and /dev/dma_heap
      * are directories, so MS_REC.
      */
-    if (touch_file(ANDROID_ROOT "/dev/mali0") < 0)
-        die("touch mali0: %s", strerror(errno));
-    if (mount("/dev/mali0", ANDROID_ROOT "/dev/mali0", NULL, MS_BIND, NULL) < 0)
-        logmsg("bind /dev/mali0 failed (non-fatal): %s", strerror(errno));
+    /* Only when the GPU module is already loaded.  On the Pixel 6a
+     * mali_kbase comes from vendor_dlkm, which the guest's own insmod.sh
+     * loads later; an empty placeholder file here would shadow the node,
+     * and every guest GPU user (the camera HAL's OpenCL) crashed in
+     * libGLES_mali.  Without the placeholder the guest's ueventd creates
+     * /dev/mali0 with the vendor's ueventd.rc owner and mode when the
+     * module loads. */
+    if (access("/dev/mali0", F_OK) == 0) {
+        if (touch_file(ANDROID_ROOT "/dev/mali0") < 0)
+            die("touch mali0: %s", strerror(errno));
+        if (mount("/dev/mali0", ANDROID_ROOT "/dev/mali0", NULL, MS_BIND, NULL) < 0)
+            logmsg("bind /dev/mali0 failed (non-fatal): %s", strerror(errno));
+    } else {
+        logmsg("/dev/mali0 not there yet: the guest's ueventd creates it");
+    }
     if (mkdir(ANDROID_ROOT "/dev/dri", 0755) < 0 && errno != EEXIST) { }
     if (mount("/dev/dri", ANDROID_ROOT "/dev/dri",
               NULL, MS_BIND | MS_REC, NULL) < 0)
