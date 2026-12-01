@@ -665,8 +665,18 @@ if [[ -n "$REMOTE" ]] && (( ${#PART[@]} )); then
     echo "==> Staging on $REMOTE:$REMOTE_DIR"
     sh_remote mkdir -p "$REMOTE_DIR"
     sh_remote rm -f "${stale[@]}"
+    # rsync -z where both ends have it: the rig's relay is on WiFi, and a
+    # sparse super.img compresses to about half.
+    use_rsync=0
+    if command -v rsync > /dev/null && ssh "$REMOTE" 'command -v rsync' > /dev/null 2>&1; then
+        use_rsync=1
+    fi
     for i in "${!PART[@]}"; do
-        run scp "${IMG[$i]}" "$REMOTE:${SRC[$i]}"
+        if (( use_rsync )); then
+            run rsync -z "${IMG[$i]}" "$REMOTE:${SRC[$i]}"
+        else
+            run scp "${IMG[$i]}" "$REMOTE:${SRC[$i]}"
+        fi
     done
 fi
 
