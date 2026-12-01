@@ -248,19 +248,38 @@ struct nv_part {
     const char *part;   /* by-name partition to seed the image from      */
     const char *img;    /* image basename under NV_IMAGE_DIR             */
     const char *mnt;    /* mount point inside the Halium namespace       */
+    const char *opts;   /* ext4 mount data, from the vendor fstab        */
+    unsigned long ro;   /* MS_RDONLY for read-only entries               */
 };
 
-/* Mirrors the five ext4 entries of /android/vendor/etc/fstab.mt6878.
- * `frp -> /persistent` is deliberately left out: nothing in the modem path
- * reads it and it is raw, not a filesystem. */
-static const struct nv_part g_nv_parts[] = {
-    { "protect1", "protect1.img", "/mnt/vendor/protect_f" },
-    { "protect2", "protect2.img", "/mnt/vendor/protect_s" },
-    { "nvdata",   "nvdata.img",   "/mnt/vendor/nvdata"    },
-    { "nvcfg",    "nvcfg.img",    "/mnt/vendor/nvcfg"     },
-    { "persist",  "persist.img",  "/mnt/vendor/persist"   },
+/* Volla Phone Plinius: the five ext4 entries of
+ * /android/vendor/etc/fstab.mt6878.  `frp -> /persistent` is deliberately
+ * left out: nothing in the modem path reads it and it is raw, not a
+ * filesystem. */
+#define MTK_NV_OPTS "noauto_da_alloc,commit=1,nodelalloc"
+static const struct nv_part g_nv_parts_ansuz[] = {
+    { "protect1", "protect1.img", "/mnt/vendor/protect_f", MTK_NV_OPTS, 0 },
+    { "protect2", "protect2.img", "/mnt/vendor/protect_s", MTK_NV_OPTS, 0 },
+    { "nvdata",   "nvdata.img",   "/mnt/vendor/nvdata",    MTK_NV_OPTS, 0 },
+    { "nvcfg",    "nvcfg.img",    "/mnt/vendor/nvcfg",     MTK_NV_OPTS, 0 },
+    { "persist",  "persist.img",  "/mnt/vendor/persist",   MTK_NV_OPTS, 0 },
 };
-#define NV_PART_COUNT ((int)(sizeof g_nv_parts / sizeof g_nv_parts[0]))
+
+/* Google Pixel 6a: the modem entries of fstab.gs101 and fstab.persist.
+ * efs holds the IMEI and RF calibration, persist the sensor and camera
+ * calibration; the modem firmware image (slot b) is read-only.  The same
+ * copy-not-factory rule applies (the plan never writes efs or persist). */
+static const struct nv_part g_nv_parts_bluejay[] = {
+    { "efs",            "efs.img",            "/mnt/vendor/efs",            "", 0 },
+    { "efs_backup",     "efs_backup.img",     "/mnt/vendor/efs_backup",     "", 0 },
+    { "modem_userdata", "modem_userdata.img", "/mnt/vendor/modem_userdata", "", 0 },
+    { "persist",        "persist.img",        "/mnt/vendor/persist",        "data=journal,commit=1", 0 },
+    { "modem_b",        "modem_b.img",        "/mnt/vendor/modem_img",      "", MS_RDONLY },
+};
+
+#define NV_PART_MAX 8
+static const struct nv_part *g_nv_parts;
+static int NV_PART_COUNT;
 
 /* Loop device backing each entry — filled in by nv_prepare() in the parent
  * (OHOS namespace, where /data and /dev/loop-control live) and consumed by
@@ -271,8 +290,8 @@ static const struct nv_part g_nv_parts[] = {
  * with loop.max_part=7: /dev/loopN's minor is N << 3, not N.  Deriving it as
  * makedev(7, N) yields a node that does not exist and every mount but loop0
  * fails with ENXIO. */
-static dev_t g_nv_dev[NV_PART_COUNT];
-static int g_nv_loop[NV_PART_COUNT];
+static dev_t g_nv_dev[NV_PART_MAX];
+static int g_nv_loop[NV_PART_MAX];
 static int g_nv_ready = 0;
 
 /* `ohos.boot.hardware=<name>` off /proc/cmdline — the same value OHOS init
@@ -320,6 +339,13 @@ static int nv_block_path(const char *part, char *out, size_t n)
         if (e1->d_name[0] == '.') continue;
         char bus[PATH_MAX];
         snprintf(bus, sizeof bus, "/dev/block/platform/%s", e1->d_name);
+        /* One level (Pixel 6a: platform/14700000.ufs/by-name) ... */
+        snprintf(out, n, "%s/by-name/%s", bus, part);
+        if (stat(out, &st) == 0) {
+            closedir(d1);
+            return 0;
+        }
+        /* ... or two (Plinius: platform/soc/112b0000.ufshci/by-name). */
         DIR *d2 = opendir(bus);
         if (!d2) continue;
         struct dirent *e2;
@@ -599,13 +625,20 @@ static void nv_export_bt_addr(dev_t devno, int loop_index)
  * pivot — the child only mknods and mounts. */
 static void nv_prepare(void)
 {
-    for (int i = 0; i < NV_PART_COUNT; i++) {
+    for (int i = 0; i < NV_PART_MAX; i++) {
         g_nv_loop[i] = -1;
         g_nv_dev[i] = 0;
     }
 
     char hw[64] = "";
-    if (cmdline_hardware(hw, sizeof hw) < 0 || strcmp(hw, "ansuz") != 0) {
+    (void)cmdline_hardware(hw, sizeof hw);
+    if (strcmp(hw, "ansuz") == 0) {
+        g_nv_parts = g_nv_parts_ansuz;
+        NV_PART_COUNT = (int)(sizeof g_nv_parts_ansuz / sizeof g_nv_parts_ansuz[0]);
+    } else if (strcmp(hw, "bluejay") == 0) {
+        g_nv_parts = g_nv_parts_bluejay;
+        NV_PART_COUNT = (int)(sizeof g_nv_parts_bluejay / sizeof g_nv_parts_bluejay[0]);
+    } else {
         logmsg("nv: hardware '%s' has no modem NV mount table — skipped",
                hw[0] ? hw : "?");
         return;
@@ -697,9 +730,9 @@ static void nv_attach(void)
             logmsg("nv: mkdir %s: %s", np->mnt, strerror(errno));
             continue;
         }
-        /* Options verbatim from fstab.mt6878. */
-        if (mount(dev, np->mnt, "ext4", MS_NOATIME | MS_NOSUID | MS_NODEV,
-                  "noauto_da_alloc,commit=1,nodelalloc") < 0) {
+        /* Options verbatim from the vendor fstab. */
+        if (mount(dev, np->mnt, "ext4", MS_NOATIME | MS_NOSUID | MS_NODEV | np->ro,
+                  np->opts) < 0) {
             logmsg("nv: mount %s on %s: %s", dev, np->mnt, strerror(errno));
             continue;
         }
