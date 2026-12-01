@@ -250,6 +250,8 @@ struct nv_part {
     const char *mnt;    /* mount point inside the Halium namespace       */
     const char *opts;   /* ext4 mount data, from the vendor fstab        */
     unsigned long ro;   /* MS_RDONLY for read-only entries               */
+    int host_ro;        /* also mount read-only at mnt in the OHOS
+                         * namespace, for HALs hosted there by libhybris */
 };
 
 /* Volla Phone Plinius: the five ext4 entries of
@@ -258,11 +260,11 @@ struct nv_part {
  * filesystem. */
 #define MTK_NV_OPTS "noauto_da_alloc,commit=1,nodelalloc"
 static const struct nv_part g_nv_parts_ansuz[] = {
-    { "protect1", "protect1.img", "/mnt/vendor/protect_f", MTK_NV_OPTS, 0 },
-    { "protect2", "protect2.img", "/mnt/vendor/protect_s", MTK_NV_OPTS, 0 },
-    { "nvdata",   "nvdata.img",   "/mnt/vendor/nvdata",    MTK_NV_OPTS, 0 },
-    { "nvcfg",    "nvcfg.img",    "/mnt/vendor/nvcfg",     MTK_NV_OPTS, 0 },
-    { "persist",  "persist.img",  "/mnt/vendor/persist",   MTK_NV_OPTS, 0 },
+    { "protect1", "protect1.img", "/mnt/vendor/protect_f", MTK_NV_OPTS, 0, 0 },
+    { "protect2", "protect2.img", "/mnt/vendor/protect_s", MTK_NV_OPTS, 0, 0 },
+    { "nvdata",   "nvdata.img",   "/mnt/vendor/nvdata",    MTK_NV_OPTS, 0, 0 },
+    { "nvcfg",    "nvcfg.img",    "/mnt/vendor/nvcfg",     MTK_NV_OPTS, 0, 0 },
+    { "persist",  "persist.img",  "/mnt/vendor/persist",   MTK_NV_OPTS, 0, 0 },
 };
 
 /* Google Pixel 6a: the modem entries of fstab.gs101 and fstab.persist.
@@ -270,11 +272,13 @@ static const struct nv_part g_nv_parts_ansuz[] = {
  * calibration; the modem firmware image (slot b) is read-only.  The same
  * copy-not-factory rule applies (the plan never writes efs or persist). */
 static const struct nv_part g_nv_parts_bluejay[] = {
-    { "efs",            "efs.img",            "/mnt/vendor/efs",            "", 0 },
-    { "efs_backup",     "efs_backup.img",     "/mnt/vendor/efs_backup",     "", 0 },
-    { "modem_userdata", "modem_userdata.img", "/mnt/vendor/modem_userdata", "", 0 },
-    { "persist",        "persist.img",        "/mnt/vendor/persist",        "data=journal,commit=1", 0 },
-    { "modem_b",        "modem_b.img",        "/mnt/vendor/modem_img",      "", MS_RDONLY },
+    { "efs",            "efs.img",            "/mnt/vendor/efs",            "", 0, 0 },
+    { "efs_backup",     "efs_backup.img",     "/mnt/vendor/efs_backup",     "", 0, 0 },
+    { "modem_userdata", "modem_userdata.img", "/mnt/vendor/modem_userdata", "", 0, 0 },
+    /* The speaker amplifier driver (cs35l41) in the audio HAL, which runs
+     * in OHOS's audio_host, reads /mnt/vendor/persist/audio/speaker.cal. */
+    { "persist",        "persist.img",        "/mnt/vendor/persist",        "data=journal,commit=1", 0, 1 },
+    { "modem_b",        "modem_b.img",        "/mnt/vendor/modem_img",      "", MS_RDONLY, 0 },
 };
 
 #define NV_PART_MAX 8
@@ -693,6 +697,16 @@ static void nv_prepare(void)
 
         if (strcmp(np->part, "nvdata") == 0)
             nv_export_bt_addr(devno, index);
+
+        if (np->host_ro) {
+            char hdev[64];
+            snprintf(hdev, sizeof hdev, "/dev/loop%d", index);
+            if (mkdir_p(np->mnt, 0755) < 0 ||
+                mount(hdev, np->mnt, "ext4", MS_RDONLY | MS_NOATIME | MS_NOSUID | MS_NODEV, "") < 0)
+                logmsg("nv: host mount %s on %s: %s", hdev, np->mnt, strerror(errno));
+            else
+                logmsg("nv: also mounted %s read-only for OHOS-side HALs", np->mnt);
+        }
     }
 
     g_nv_ready = 1;

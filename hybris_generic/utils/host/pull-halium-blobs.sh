@@ -470,6 +470,12 @@ pull_bluejay() {
         # libbinder.so defaults to /dev/vndbinder.
         : > "$W/empty"
         put "$W/empty" /halium-overlay hybris-system-first-deps 100644 0 0 u:object_r:system_file:s0
+        # Stub for Android 16 libmeminfo, which aborts in its static
+        # initialiser without a netbpfload.rc version header (libhybris
+        # redirects /system/etc/init/netbpfload.rc here).
+        mkd /halium-overlay/hybris 755 0 0 u:object_r:system_file:s0
+        printf '# 0 0 36 0 0 #\n' > "$W/netbpfload.rc"
+        put "$W/netbpfload.rc" /halium-overlay/hybris netbpfload.rc 100644 0 0 u:object_r:system_file:s0
         debugfs -w -f "$CMDS" "$IMG" > "$W/debugfs.log" 2>&1
         if grep -v -E '^debugfs[: ]|^Allocated inode|^rm: File not found|^$' "$W/debugfs.log" | grep -q .; then
             echo "ERROR: debugfs reported problems:" >&2
