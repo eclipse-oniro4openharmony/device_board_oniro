@@ -1197,6 +1197,34 @@ static void halium_overlay_dir(const char *rel)
     closedir(d);
 }
 
+/* Android's libcutils opens ashmem as /dev/ashmem<boot_id> (Android 10+).
+ * The container's ueventd creates that node, but Android code hosted in
+ * OHOS processes by libhybris looks for it in the OHOS /dev, where only
+ * /dev/ashmem exists (same device). Without it the Codec2 buffer pool's
+ * FMQ cannot be created and every hardware video encode fails to start
+ * (Pixel 6a: "Unable to stat ashmem device", "FMQ: mmap failed"). */
+static void ashmem_boot_id_link(void)
+{
+    char id[64] = {0};
+    FILE *f = fopen("/proc/sys/kernel/random/boot_id", "r");
+    if (!f) {
+        logmsg("ashmem: boot_id: %s", strerror(errno));
+        return;
+    }
+    if (!fgets(id, sizeof id, f))
+        id[0] = '\0';
+    fclose(f);
+    id[strcspn(id, "\n")] = '\0';
+    if (!id[0])
+        return;
+    char path[PATH_MAX];
+    snprintf(path, sizeof path, "/dev/ashmem%s", id);
+    if (symlink("/dev/ashmem", path) < 0 && errno != EEXIST)
+        logmsg("ashmem: symlink %s: %s", path, strerror(errno));
+    else
+        logmsg("ashmem: %s -> /dev/ashmem", path);
+}
+
 static void halium_overlay(void)
 {
     struct stat st;
@@ -2309,6 +2337,7 @@ int main(int argc, char **argv)
     /* Seed + loop-attach the MTK modem NV images while we still have the
      * OHOS namespace.  The child mounts them post-pivot (nv_attach()). */
     nv_prepare();
+    ashmem_boot_id_link();
 
     void *stack = mmap(NULL, CHILD_STACK_SIZE,
                        PROT_READ | PROT_WRITE,
