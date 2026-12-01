@@ -1725,7 +1725,9 @@ static int child_main(void *arg)
  *    affects newly forked children of the setns'er; the setns()er
  *    itself stays in its current PID NS.
  */
-static int probe_composer(pid_t child_pid)
+/* Run `script` with the guest's /system/bin/sh inside the Halium PID + mount
+ * namespaces; returns its exit status (-1 on setup failure). */
+static int guest_sh(pid_t child_pid, const char *script)
 {
     char ns_pid[64], ns_mnt[64];
     snprintf(ns_pid, sizeof ns_pid, "/proc/%d/ns/pid", child_pid);
@@ -1786,16 +1788,7 @@ static int probe_composer(pid_t child_pid)
                 if (chroot("/root") < 0) _exit(8);
                 if (chdir("/")     < 0) _exit(9);
             }
-            /* HIDL composer (X23 / Halium 12) via lshal, or AIDL composer3
-             * (ansuz / Halium 14) via servicemanager.  `service check`
-             * prints "Service <name>: found" when registered. */
-            execl("/system/bin/sh", "sh", "-c",
-                  "/system/bin/lshal --neat 2>/dev/null"
-                  " | grep -Eq '@2[.][0-9]+::IComposer/default'"
-                  " || /system/bin/service check"
-                  " android.hardware.graphics.composer3.IComposer/default"
-                  " 2>/dev/null | grep -q ': found'",
-                  (char *)NULL);
+            execl("/system/bin/sh", "sh", "-c", script, (char *)NULL);
             _exit(127);
         }
         int s;
@@ -1806,13 +1799,107 @@ static int probe_composer(pid_t child_pid)
     close(fd_pid); close(fd_mnt);
     int s;
     if (waitpid(probe, &s, 0) < 0) return -1;
-    int rc = WIFEXITED(s) ? WEXITSTATUS(s) : -1;
+    return WIFEXITED(s) ? WEXITSTATUS(s) : -1;
+}
+
+/* HIDL composer (X23 / Halium 12, Pixel 6a / Halium 16) via lshal, or AIDL
+ * composer3 (ansuz / Halium 14) via servicemanager.  `service check` prints
+ * "Service <name>: found" when registered. */
+#define GUEST_HIDL_COMPOSER_CHECK \
+    "/system/bin/lshal --neat 2>/dev/null" \
+    " | grep -Eq '@2[.][0-9]+::IComposer/default'"
+
+static int probe_composer(pid_t child_pid)
+{
+    int s = guest_sh(child_pid,
+                     GUEST_HIDL_COMPOSER_CHECK
+                     " || /system/bin/service check"
+                     " android.hardware.graphics.composer3.IComposer/default"
+                     " 2>/dev/null | grep -q ': found'");
+    int rc = s;
     static int last_rc = -2;
     if (rc != last_rc) {
         logmsg("probe_composer: rc=%d (status=0x%x)", rc, s);
         last_rc = rc;
     }
     return rc;
+}
+
+/* -------------------------------------------------------------------------
+ * Parent: HIDL composer client supervision
+ * -------------------------------------------------------------------------
+ * The HIDL composer accepts one client at a time and, before handing out a
+ * new one, waits 1 s for the previous one to be destroyed.  When OHOS's
+ * composer_host dies (init kills it whenever render_service restarts), the
+ * Pixel 6a's composer@2.4 never destroys that client: every later
+ * composer_host aborts in libhwc2_compat_layer ("failed to create composer
+ * client"; the guest logs "previous client was not destroyed") and the
+ * display stack can only come back with the composer service restarted.
+ * So: when a composer_host that lived long enough to hold a client goes
+ * away, restart the guest's composer service.  A replacement that races
+ * the restart aborts once more and init starts another, which connects.
+ * The service name comes from the guest's rc files (the service whose
+ * binary is a graphics.composer one).  AIDL composer3 guests (ansuz) are
+ * left alone.
+ */
+#define COMPOSER_HOST_COMM          "composer_host"
+#define COMPOSER_CLIENT_MIN_LIFE_S  5
+#define GUEST_RESTART_COMPOSER \
+    "for s in $(/system/bin/sed -n " \
+    "'s/^service \\([^ ]*\\) [^ ]*graphics\\.composer.*/\\1/p' " \
+    "/vendor/etc/init/*.rc); do /system/bin/setprop ctl.restart $s; " \
+    "echo $s; done"
+
+static pid_t find_proc_by_comm(const char *comm)
+{
+    DIR *d = opendir("/proc");
+    if (!d) return 0;
+    struct dirent *e;
+    pid_t found = 0;
+    while (!found && (e = readdir(d)) != NULL) {
+        if (!isdigit((unsigned char)e->d_name[0])) continue;
+        char path[64], buf[32];
+        snprintf(path, sizeof path, "/proc/%s/comm", e->d_name);
+        int fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) continue;
+        ssize_t n = read(fd, buf, sizeof buf - 1);
+        close(fd);
+        if (n <= 0) continue;
+        buf[n] = 0;
+        if (buf[n - 1] == '\n') buf[n - 1] = 0;
+        if (!strcmp(buf, comm)) found = (pid_t)atoi(e->d_name);
+    }
+    closedir(d);
+    return found;
+}
+
+static void composer_supervisor(pid_t child_pid)
+{
+    if (guest_sh(child_pid, GUEST_HIDL_COMPOSER_CHECK) != 0) {
+        logmsg("composer supervisor: no HIDL composer in the guest, not needed");
+        return;
+    }
+    logmsg("composer supervisor: watching %s", COMPOSER_HOST_COMM);
+    pid_t last = 0;
+    time_t last_seen_since = 0;
+    for (;;) {
+        if (kill(child_pid, 0) < 0 && errno == ESRCH)
+            return;
+        pid_t cur = find_proc_by_comm(COMPOSER_HOST_COMM);
+        if (cur != last) {
+            time_t now = time(NULL);
+            if (last > 0 && now - last_seen_since >= COMPOSER_CLIENT_MIN_LIFE_S) {
+                logmsg("composer supervisor: %s %d gone after %lds, restarting the guest composer",
+                       COMPOSER_HOST_COMM, (int)last, (long)(now - last_seen_since));
+                int rc = guest_sh(child_pid, GUEST_RESTART_COMPOSER);
+                if (rc != 0)
+                    logmsg("composer supervisor: restart script failed (%d)", rc);
+            }
+            last = cur;
+            last_seen_since = now;
+        }
+        usleep(300 * 1000);
+    }
 }
 
 static void watchdog(pid_t child_pid)
@@ -2192,6 +2279,7 @@ int main(int argc, char **argv)
      * (success or timeout), we just waitpid the child — if Halium init
      * dies we exit and OHOS init's critical-restart policy takes over. */
     watchdog(child);
+    composer_supervisor(child);
 
     int status;
     if (waitpid(child, &status, 0) < 0)
