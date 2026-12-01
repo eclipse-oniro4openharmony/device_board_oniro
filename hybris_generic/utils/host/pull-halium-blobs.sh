@@ -464,6 +464,12 @@ pull_bluejay() {
         for rc in "$OV"/vendor/etc/init/*.rc "$OV"/vendor/etc/init/.halium-overlay-dir; do
             put "$rc" /halium-overlay/vendor/etc/init "$(basename "$rc")" 100644 0 0 u:object_r:vendor_configs_file:s0
         done
+        # Marker for libhybris' q linker: system libraries resolve their
+        # NEEDED entries from /android/system/lib64 first (linker.cpp,
+        # open_library).  The Android 17 vendor is VNDK-less, and its
+        # libbinder.so defaults to /dev/vndbinder.
+        : > "$W/empty"
+        put "$W/empty" /halium-overlay hybris-system-first-deps 100644 0 0 u:object_r:system_file:s0
         debugfs -w -f "$CMDS" "$IMG" > "$W/debugfs.log" 2>&1
         if grep -v -E '^debugfs[: ]|^Allocated inode|^rm: File not found|^$' "$W/debugfs.log" | grep -q .; then
             echo "ERROR: debugfs reported problems:" >&2
