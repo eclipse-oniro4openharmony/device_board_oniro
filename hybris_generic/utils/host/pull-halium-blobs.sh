@@ -476,6 +476,31 @@ pull_bluejay() {
         mkd /halium-overlay/hybris 755 0 0 u:object_r:system_file:s0
         printf '# 0 0 36 0 0 #\n' > "$W/netbpfload.rc"
         put "$W/netbpfload.rc" /halium-overlay/hybris netbpfload.rc 100644 0 0 u:object_r:system_file:s0
+        # The real SensorService. Halium's minimediaservice registers a
+        # placeholder "sensorservice" without sensors (its camera code only
+        # needs the name); started after it, the real one takes the name
+        # over, and sensor_host's sensor VDI is its client.
+        cat > "$W/oniro-sensorservice.sh" <<'EOF'
+#!/system/bin/sh
+# Oniro: let minimediaservice register its placeholder "sensorservice"
+# first, so this one ends up holding the name.
+sleep 2
+exec /system/bin/sensorservice
+EOF
+        cat > "$W/oniro-sensorservice.rc" <<'EOF'
+# Oniro: the real SensorService, after minimediaservice's placeholder
+# (/halium-overlay/hybris/oniro-sensorservice.sh). Restarted with it, since
+# a restarted minimediaservice registers the placeholder again.
+service oniro_sensorservice /system/bin/sh /halium-overlay/hybris/oniro-sensorservice.sh
+    user system
+    group system input wakelock
+    disabled
+
+on property:init.svc.minimedia=running
+    restart oniro_sensorservice
+EOF
+        put "$W/oniro-sensorservice.sh" /halium-overlay/hybris oniro-sensorservice.sh 100755 0 0 u:object_r:system_file:s0
+        put "$W/oniro-sensorservice.rc" /halium-overlay/vendor/etc/init oniro-sensorservice.rc 100644 0 0 u:object_r:vendor_configs_file:s0
         debugfs -w -f "$CMDS" "$IMG" > "$W/debugfs.log" 2>&1
         if grep -v -E '^debugfs[: ]|^Allocated inode|^rm: File not found|^$' "$W/debugfs.log" | grep -q .; then
             echo "ERROR: debugfs reported problems:" >&2
