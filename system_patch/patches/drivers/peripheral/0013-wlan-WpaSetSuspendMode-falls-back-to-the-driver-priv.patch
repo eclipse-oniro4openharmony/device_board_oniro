@@ -1,7 +1,7 @@
 From 3ebe6b3e64d0b2636ae87cb5b04e3db10cb47df8 Mon Sep 17 00:00:00 2001
 From: Francesco Pham <francesco.pham1@h-partners.com>
 Date: Wed, 2 Dec 2026 09:19:47 +0000
-Subject: [PATCH 13/13] wlan: WpaSetSuspendMode falls back to the driver private
+Subject: [PATCH 13/14] wlan: WpaSetSuspendMode falls back to the driver private
  command
 
 The OHOS WiFi framework sets the chip's suspend mode on every screen on

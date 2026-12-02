@@ -1,0 +1,96 @@
+From e33e78e1680abbc35478fe9a10f2d78f391eefdb Mon Sep 17 00:00:00 2001
+From: Francesco Pham <francesco.pham1@h-partners.com>
+Date: Wed, 2 Dec 2026 10:49:56 +0000
+Subject: [PATCH 14/14] usb_ddk: device descriptor strings from the device's identity
+ params
+
+The USB function DDK rewrites the gadget's manufacturer and product
+strings from the HCS string table whenever it builds a function (MTP,
+PTP, ...). One image serves several devices while the HCS is fixed at
+build time, so every phone became the HCS's manufacturer and product
+("Volla" / "Volla Phone", also on the Pixel 6a) after a USB function
+switch.
+
+The DDK now writes const.product.manufacturer and const.product.model
+when the product sets them, and the HCS strings otherwise.
+
+Change-Id: Iffe65133b309895c4ae56fa8d84fd058cf6a2025
+Signed-off-by: Francesco Pham <francesco.pham1@h-partners.com>
+---
+ usb/ddk/BUILD.gn                |  1 +
+ usb/ddk/device/src/adapter_if.c | 29 ++++++++++++++++++++++++++---
+ 2 files changed, 27 insertions(+), 3 deletions(-)
+
+diff --git a/usb/ddk/BUILD.gn b/usb/ddk/BUILD.gn
+index 6f793dba2..99c44c982 100644
+--- a/usb/ddk/BUILD.gn
++++ b/usb/ddk/BUILD.gn
+@@ -191,6 +191,7 @@ ohos_shared_library("libusb_ddk_device") {
+     external_deps = [
+       "hdf_core:libhdf_utils",
+       "hilog:libhilog",
++      "init:libbegetutil",
+     ]
+     if (usb_c_utils_enable) {
+       external_deps += [ 
+diff --git a/usb/ddk/device/src/adapter_if.c b/usb/ddk/device/src/adapter_if.c
+index 189c81ea6..d9335f83f 100644
+--- a/usb/ddk/device/src/adapter_if.c
++++ b/usb/ddk/device/src/adapter_if.c
+@@ -30,6 +30,7 @@
+ #include <unistd.h>
+ 
+ #include "osal_time.h"
++#include "parameter.h"
+ #include "usbd_wrapper.h"
+ 
+ #define HDF_LOG_TAG adapter_if
+@@ -675,6 +676,23 @@ static int32_t WriteDeviceId(const char *devName, const struct UsbDeviceDescript
+     return 0;
+ }
+ 
++#define DEVICE_IDENTITY_LEN 64
++
++/*
++ * The device's own manufacturer and model (const.product.manufacturer /
++ * const.product.model) when the product sets them, else the HCS string. One
++ * image can serve several devices, while the HCS string table is fixed at
++ * build time: every phone came up as the HCS's manufacturer and product after
++ * a USB function switch.
++ */
++static const char *DeviceIdentityString(const char *param, const char *hcsValue, char *buf, uint32_t len)
++{
++    if (GetParameter(param, "", buf, len) > 0 && buf[0] != '\0') {
++        return buf;
++    }
++    return hcsValue;
++}
++
+ static int32_t WriteDeviceDescriptor(
+     const char *devName, const struct UsbDeviceDescriptor *desc, struct UsbFnStrings **strings)
+ {
+@@ -684,13 +702,18 @@ static int32_t WriteDeviceDescriptor(
+         return HDF_ERR_INVALID_PARAM;
+     }
+ 
++    char manufacturer[DEVICE_IDENTITY_LEN] = {0};
++    char product[DEVICE_IDENTITY_LEN] = {0};
+     for (i = 0; strings[i] != NULL; i++) {
+-        ret = UsbFnWriteDesString(
+-            devName, strings[i]->language, "manufacturer", strings[i]->strings[desc->iManufacturer].s);
++        ret = UsbFnWriteDesString(devName, strings[i]->language, "manufacturer",
++            DeviceIdentityString("const.product.manufacturer", strings[i]->strings[desc->iManufacturer].s,
++                manufacturer, sizeof(manufacturer)));
+         if (ret != HDF_SUCCESS) {
+             return HDF_ERR_INVALID_PARAM;
+         }
+-        ret = UsbFnWriteDesString(devName, strings[i]->language, "product", strings[i]->strings[desc->iProduct].s);
++        ret = UsbFnWriteDesString(devName, strings[i]->language, "product",
++            DeviceIdentityString("const.product.model", strings[i]->strings[desc->iProduct].s,
++                product, sizeof(product)));
+         if (ret != HDF_SUCCESS) {
+             return HDF_ERR_INVALID_PARAM;
+         }
+-- 
+2.50.1
+
