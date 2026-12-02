@@ -283,10 +283,10 @@ reset it. The shared folder needs a QEMU with 9p support (Linux, macOS).
 
 ---
 
-## Oniro on Volla phones (hybris_generic target)
+## Oniro on phones (hybris_generic target)
 
-Oniro runs **natively** on two MediaTek Volla phones — the device boots straight
-into Oniro. A Halium boot image chain-loads directly into OHOS `init`, and a companion `androidd` process
+Oniro runs **natively** on two MediaTek Volla phones and the Google Pixel 6a —
+the device boots straight into Oniro. A Halium boot image chain-loads directly into OHOS `init`, and a companion `androidd` process
 runs the device's Android (Halium) HAL services in a child mount/PID namespace so
 the OHOS graphics/HAL stack can reach the hardware through **libhybris**.
 
@@ -294,18 +294,21 @@ the OHOS graphics/HAL stack can reach the hardware through **libhybris**.
 |---|---|---|---|---|
 | Volla Phone X23 | `vidofnir` | MT6789 (Helio G99) | Halium 12, 5.10 vendor kernel | `boot_a` (header v2) |
 | Volla Phone Plinius / Plinius Plus | `ansuz` | MT6878 (Dimensity 7300) | Halium 14, android14-6.1 GKI | `init_boot_a` (header v4) |
+| Google Pixel 6a | `bluejay` | Google Tensor (gs101) | Halium 16 on the stock Android 17 vendor, android14-6.1 GKI | `boot_b` (header v4) |
 
 The Plinius Plus is the Plinius with 12 GB RAM, 256 GB storage and a pogo
 connector on the back (a second USB port with charging, driven by
 `mtk-pogo-usb.ko`); it runs the same `ansuz` image.
 
-**One image set serves both devices.** They are told apart at *runtime* by
-`ohos.boot.hardware` (set from the per-device `vendor_boot` cmdline), which selects
+**One OHOS image set serves every device.** They are told apart at *runtime* by
+`ohos.boot.hardware` (set from the per-device boot cmdline), which selects
 `init.<device>.cfg` / `fstab.<device>` — there is no build-time device switch.
 
 ### 📋 Prerequisites
 
-- The phone with an **unlocked bootloader**. On the Plinius from VollaOS: enable
+- The phone with an **unlocked bootloader**. On the Pixel 6a: enable OEM
+  unlocking in Android's developer options, then `fastboot flashing unlock`.
+  On the Plinius from VollaOS: enable
   Settings → System → Developer options → **OEM unlocking** first (otherwise LK
   answers `Prohibit unlock operation`), then `fastboot flashing unlock` and press
   **Volume Up** on the phone within ~5 s (the prompt times out to "no" and
@@ -323,13 +326,21 @@ connector on the back (a second USB port with charging, driven by
   command-line tools' `bin/` on your `PATH`).
 - Disk: ~180 GB for the whole flow. 
 - **Halium blobs** for the device. They provide the Android HAL runtime; an
-  OHOS-only image builds and boots without them, but has no graphics. Both
+  OHOS-only image builds and boots without them, but has no graphics. All
   devices are served by the same fetcher, once per tree:
 
   ```bash
   bash device/board/oniro/hybris_generic/utils/host/pull-halium-blobs.sh -d x23
   bash device/board/oniro/hybris_generic/utils/host/pull-halium-blobs.sh -d ansuz
+  bash device/board/oniro/hybris_generic/utils/host/pull-halium-blobs.sh -d bluejay
   ```
+
+  The Pixel 6a takes its Halium image and the stock Android 17 vendor from the
+  Ubuntu Touch port, [frankplus/google-bluejay](https://github.com/frankplus/google-bluejay),
+  which `kernel/bluejay/build_kernel.sh` clones to `kernel/linux/google-bluejay`.
+  Fetch its inputs once there (`tools/fetch-inputs.sh halium factory keyring`,
+  then `tools/extract-stock-blobs.sh`); details in
+  [kernel/bluejay/README.md](hybris_generic/kernel/bluejay/README.md).
 
   It pulls two upstream sources and lands the result in
   `hybris_generic/halium-blobs/` (X23) or `hybris_generic/halium-blobs/ansuz/`
@@ -391,7 +402,17 @@ bash $D/kernel/ansuz/build_kernel.sh
 bash $D/utils/host/pull-halium-blobs.sh -d ansuz # once
 bash $D/kernel/ansuz/build_super_img.sh
 bash $D/kernel/ansuz/build_init_boot_chainload.sh
+
+# --- Google Pixel 6a ---
+bash $D/kernel/bluejay/build_kernel.sh
+bash $D/utils/host/pull-halium-blobs.sh -d bluejay # once
+BRINGUP_TIMER=0 bash $D/kernel/bluejay/build_boot_img_chainload.sh
+bash $D/kernel/bluejay/build_partition_imgs.sh
 ```
+
+`BRINGUP_TIMER=0` builds the image to flash. Without it the boot image carries
+a 600 s bring-up timer, meant for RAM boots during development: unless
+`/data/local/tmp/.bringup-ok` exists by then, the phone reboots to fastboot.
 
 Artifacts:
 
@@ -399,6 +420,7 @@ Artifacts:
 |---|---|
 | X23 | `out/hybris_generic/{super.img, boot-chainload.img}`, `kernel/linux/volla-vidofnir/out/vendor_boot.img` |
 | Plinius | `out/hybris_generic/{super.img, init_boot-chainload.img, vendor_boot-ohos.img}`, `kernel/linux/volla-ansuz/out/boot.img` |
+| Pixel 6a | `out/hybris_generic/bluejay/boot-chainload.img`, the logical partition images in `out/hybris_generic/bluejay/partitions/` |
 
 **Kernel notes.** The chainload runs the OHOS-patched kernel (staging drivers:
 `access_tokenid`, `hilog`, `hievent`, binder token-id; the Plinius adds hmdfs,
@@ -452,6 +474,19 @@ bootstrap's `vbmeta` with verity off, the same step the UBports installer does:
 bash device/board/oniro/hybris_generic/utils/host/flash-native.sh -d ansuz --firmware --wipe
 ```
 
+The Pixel 6a is flashed from the bootloader's fastboot, and the script moves to
+fastbootd for the logical partitions. It uses **slot b only** and keeps the
+stock firmware (bootloader, modem, `vendor_b`, `vendor_dlkm_b`, `vendor_boot`,
+`dtbo`, `vbmeta`). Never make slot a active or relock the bootloader. fastbootd
+needs the stock `boot.img` in `boot_b`, so the script writes it first and
+`--boot flash` puts the chainload image back at the end (without it, the phone
+only boots OHOS through `fastboot boot`). The first time, from Android or
+Ubuntu Touch, also wipe `/data` and `metadata`:
+
+```bash
+bash device/board/oniro/hybris_generic/utils/host/flash-native.sh -d bluejay --boot flash --wipe=userdata,metadata
+```
+
 Images built before November 2026 shipped an older CallUI signed with another
 certificate, and BMS will not replace it on a kept `/data` ("install sign info
 inconsistent"). The phone then keeps the old in-call screen, which cannot hang
@@ -488,7 +523,7 @@ hdc shell "uname -a"
                         → hwservicemanager, composer@2.x, gralloc@4.0 (Android HALs)
 ```
 
-A single custom `super` partition (LP-formatted) carries both worlds:
+On the Volla phones a single custom `super` partition (LP-formatted) carries both worlds:
 `system_a`, `vendor_a`, `sys_prod_a`, `chip_prod_a` (OHOS) plus `halium_system_a`
 and `halium_vendor_a` (Android HAL runtime; the Plinius adds
 `halium_vendor_dlkm_a` and `halium_system_dlkm_a`). Android's `hwbinder`/`vndbinder`
@@ -497,6 +532,12 @@ shared binder is the bridge over which libhybris-based OHOS services
 (`composer_host`, `allocator_host`) call into the Halium HAL services. libhybris
 loads the Android EGL/HWC2/gralloc `.so`s with an embedded bionic linker and remaps
 `/system`, `/vendor` to `/android/…`.
+
+The Pixel 6a keeps its stock `super`: OHOS (`ohos_system_b`, `ohos_vendor_b`,
+`sys_prod_b`, `chip_prod_b`) and the Halium system (`halium_system_b`,
+`halium_apex_b`) are added as logical partitions in the slot b group, next to
+the stock `vendor_b` and `vendor_dlkm_b`, which androidd mounts for the
+Android HALs.
 
 ### 📈 Status
 
@@ -515,7 +556,13 @@ voice, call waiting / forwarding / barring), Bluetooth (scanning, pairing,
 A2DP audio to a headset), the WiFi hotspot, USB tethering (RNDIS),
 auto-brightness and charger-type reporting up. The X23's Halium 12
 modem stack is not bridged yet, and neither is its Bluetooth (no BT kernel
-driver is loaded). NFC and fingerprint are not enabled on either phone.
+driver is loaded). NFC and fingerprint are not enabled on any phone.
+
+The Pixel 6a (bring-up, December 2026) has the display, touch, hardware keys,
+WiFi, Bluetooth (pairing, headset audio), audio (speaker, microphone), the
+cameras (preview, photos, video on the hardware H.264 encoder), sensors,
+vibrator, GNSS, MTP and suspend working. The modem is not bridged yet: its
+radio HAL is HIDL only.
 
 ---
 
