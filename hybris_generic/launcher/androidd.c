@@ -250,8 +250,9 @@ struct nv_part {
     const char *mnt;    /* mount point inside the Halium namespace       */
     const char *opts;   /* ext4 mount data, from the vendor fstab        */
     unsigned long ro;   /* MS_RDONLY for read-only entries               */
-    int host_ro;        /* also mount read-only at mnt in the OHOS
-                         * namespace, for HALs hosted there by libhybris */
+    int host_mount;     /* also mount at mnt in the OHOS namespace, for
+                         * HALs hosted there by libhybris; same flags and
+                         * options as the guest mount (see nv_prepare) */
 };
 
 /* Volla Phone Plinius: the five ext4 entries of
@@ -698,14 +699,20 @@ static void nv_prepare(void)
         if (strcmp(np->part, "nvdata") == 0)
             nv_export_bt_addr(devno, index);
 
-        if (np->host_ro) {
+        if (np->host_mount) {
+            /* Same flags and options as nv_attach() uses in the guest: both
+             * mounts share the device's one ext4 superblock, and a guest
+             * read-write mount over a read-only host one fails with EBUSY.
+             * That left the Pixel 6a's container without persist at all,
+             * and cbd without persist/modem/cpsha. */
             char hdev[64];
             snprintf(hdev, sizeof hdev, "/dev/loop%d", index);
             if (mkdir_p(np->mnt, 0755) < 0 ||
-                mount(hdev, np->mnt, "ext4", MS_RDONLY | MS_NOATIME | MS_NOSUID | MS_NODEV, "") < 0)
+                mount(hdev, np->mnt, "ext4", MS_NOATIME | MS_NOSUID | MS_NODEV | np->ro,
+                      np->opts) < 0)
                 logmsg("nv: host mount %s on %s: %s", hdev, np->mnt, strerror(errno));
             else
-                logmsg("nv: also mounted %s read-only for OHOS-side HALs", np->mnt);
+                logmsg("nv: also mounted %s for OHOS-side HALs", np->mnt);
         }
     }
 
