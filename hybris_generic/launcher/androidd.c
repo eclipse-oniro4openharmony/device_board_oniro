@@ -786,26 +786,48 @@ static const char *const g_persist_dirs[] = {
 };
 #define PERSIST_DIR_COUNT ((int)(sizeof g_persist_dirs / sizeof g_persist_dirs[0]))
 
+/* Google Pixel 6a: Android's persistent properties (/data/property). The
+ * Samsung modem stack keys its factory-reset handling on them: with no
+ * persist.vendor.modem.efs.clear.action, rfsd takes the boot for the first
+ * one after a factory reset ("Going to clear EFS for FDR case"), wipes
+ * nv_normal.bin and nv_protected.bin, restores the latter from efs_backup,
+ * and the modem starts with no network state. On a tmpfs that was every
+ * boot, and the modem mostly never attached. (Only our NV copies are
+ * cleared; the partitions are never written.) */
+static const char *const g_persist_dirs_bluejay[] = {
+    "property",
+};
+#define PERSIST_DIR_BLUEJAY_COUNT \
+    ((int)(sizeof g_persist_dirs_bluejay / sizeof g_persist_dirs_bluejay[0]))
+
+static void persist_bind(const char *dir)
+{
+    char src[PATH_MAX], dst[PATH_MAX];
+    snprintf(src, sizeof src, "%s/%s", PERSIST_DATA_DIR, dir);
+    snprintf(dst, sizeof dst, "%s/data/%s", ANDROID_ROOT, dir);
+    if (mkdir_p(src, 0700) < 0 || mkdir_p(dst, 0700) < 0) {
+        logmsg("persist: mkdir for %s: %s (non-fatal)", dir, strerror(errno));
+        return;
+    }
+    if (mount(src, dst, NULL, MS_BIND, NULL) < 0) {
+        logmsg("persist: bind %s -> %s: %s (non-fatal)", src, dst, strerror(errno));
+        return;
+    }
+    logmsg("persist: /data/%s backed by %s", dir, src);
+}
+
 /* Child side, pre-pivot: OHOS paths and ANDROID_ROOT are both visible, and
  * ANDROID_ROOT/data is the fresh tmpfs.  Best-effort — a failed bind just
  * leaves that directory volatile, as it always was. */
 static void persist_attach(void)
 {
-    for (int i = 0; i < PERSIST_DIR_COUNT; i++) {
-        char src[PATH_MAX], dst[PATH_MAX];
-        snprintf(src, sizeof src, "%s/%s", PERSIST_DATA_DIR, g_persist_dirs[i]);
-        snprintf(dst, sizeof dst, "%s/data/%s", ANDROID_ROOT, g_persist_dirs[i]);
-        if (mkdir_p(src, 0770) < 0 || mkdir_p(dst, 0770) < 0) {
-            logmsg("persist: mkdir for %s: %s (non-fatal)", g_persist_dirs[i],
-                   strerror(errno));
-            continue;
-        }
-        if (mount(src, dst, NULL, MS_BIND, NULL) < 0) {
-            logmsg("persist: bind %s -> %s: %s (non-fatal)", src, dst, strerror(errno));
-            continue;
-        }
-        logmsg("persist: /data/%s backed by %s", g_persist_dirs[i], src);
-    }
+    for (int i = 0; i < PERSIST_DIR_COUNT; i++)
+        persist_bind(g_persist_dirs[i]);
+
+    char hw[64];
+    if (cmdline_hardware(hw, sizeof hw) == 0 && strcmp(hw, "bluejay") == 0)
+        for (int i = 0; i < PERSIST_DIR_BLUEJAY_COUNT; i++)
+            persist_bind(g_persist_dirs_bluejay[i]);
 }
 
 /* -------------------------------------------------------------------------
