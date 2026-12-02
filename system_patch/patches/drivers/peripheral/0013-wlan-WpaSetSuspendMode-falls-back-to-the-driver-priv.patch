@@ -1,0 +1,146 @@
+From 3ebe6b3e64d0b2636ae87cb5b04e3db10cb47df8 Mon Sep 17 00:00:00 2001
+From: Francesco Pham <francesco.pham1@h-partners.com>
+Date: Wed, 2 Dec 2026 09:19:47 +0000
+Subject: [PATCH 13/13] wlan: WpaSetSuspendMode falls back to the driver private
+ command
+
+The OHOS WiFi framework sets the chip's suspend mode on every screen on
+and off as "DRIVER SETSUSPENDMODE <n>" through wpa_supplicant, but this
+wpa_supplicant is built without a driver_cmd handler (that lives in the
+HiSilicon-only driver_nl80211_hisi.c) and answers "UNKNOWN COMMAND". The
+chip then kept waking the host for every broadcast with the screen off:
+on the Pixel 6a (bcmdhd) about 20 WiFi wakeups a minute, 13,683
+overnight.
+
+When wpa_supplicant refuses it, the HAL now sends SETSUSPENDMODE to the
+interface as a driver private command (SIOCDEVPRIVATE + 1), the way the
+vendors' lib_driver_cmd libraries do: first with Broadcom's layout
+(struct android_wifi_priv_cmd, a pointer to the buffer), then with
+MediaTek's (the buffer inline), which gen4m needs (it answers EINVAL to
+the pointer layout).
+
+Pixel 6a: screen-off WiFi wakeups drop from 17 to 1 a minute. Volla
+Phone Plinius: gen4m logs "Set suspend mode [1]" / "[0]" on screen off
+and on.
+
+Change-Id: Id2951b1aa1b57230b5553d3903911fc8a405f568
+Signed-off-by: Francesco Pham <francesco.pham1@h-partners.com>
+---
+ .../service_common/wpa_supplicant_hal.c       | 84 ++++++++++++++++++-
+ 1 file changed, 83 insertions(+), 1 deletion(-)
+
+diff --git a/wlan/wpa/interfaces/hdi_service/service_common/wpa_supplicant_hal.c b/wlan/wpa/interfaces/hdi_service/service_common/wpa_supplicant_hal.c
+index cf622eb7c..61df61deb 100644
+--- a/wlan/wpa/interfaces/hdi_service/service_common/wpa_supplicant_hal.c
++++ b/wlan/wpa/interfaces/hdi_service/service_common/wpa_supplicant_hal.c
+@@ -14,9 +14,14 @@
+  */
+ 
+ #include "wpa_supplicant_hal.h"
++#include <linux/sockios.h>
++#include <net/if.h>
+ #include <poll.h>
+ #include <pthread.h>
+ #include <stdbool.h>
++#include <sys/ioctl.h>
++#include <sys/socket.h>
++#include <unistd.h>
+ #include <hdf_log.h>
+ #include "hdi_wpa_common.h"
+ #include "securec.h"
+@@ -1557,6 +1562,68 @@ static int WpaCliCmdWpaSetPowerMode(WifiWpaStaInterface *this, bool mode)
+     return WpaCliCmd(cmd, buf, sizeof(buf));
+ }
+ 
++/*
++ * A private command for Android WiFi drivers, the way the vendors'
++ * lib_driver_cmd libraries send wpa_supplicant's "DRIVER" commands:
++ * SIOCDEVPRIVATE + 1 with a command buffer. Broadcom's bcmdhd takes a
++ * pointer to the buffer (struct android_wifi_priv_cmd); MediaTek's gen4m
++ * takes the buffer inline and answers EINVAL to the pointer layout. Used
++ * where this wpa_supplicant has no driver_cmd handler for them.
++ */
++#define PRIV_CMD_BUF_LEN 512
++
++struct AndroidWifiPrivCmd {
++    char *buf;
++    int usedLen;
++    int totalLen;
++};
++
++struct MtkWifiPrivCmd {
++    char buf[PRIV_CMD_BUF_LEN];
++    int usedLen;
++    int totalLen;
++};
++
++static int DriverPrivIoctl(const char *ifname, void *data)
++{
++    struct ifreq ifr;
++    (void)memset_s(&ifr, sizeof(ifr), 0, sizeof(ifr));
++    if (strcpy_s(ifr.ifr_name, IFNAMSIZ, ifname) != EOK) {
++        return -1;
++    }
++    ifr.ifr_data = data;
++    int sock = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
++    if (sock < 0) {
++        return -1;
++    }
++    int ret = ioctl(sock, SIOCDEVPRIVATE + 1, &ifr);
++    close(sock);
++    return ret < 0 ? -1 : 0;
++}
++
++static int AndroidDriverPrivCmd(const char *ifname, const char *cmd)
++{
++    if (ifname == NULL || cmd == NULL) {
++        return -1;
++    }
++    char buf[PRIV_CMD_BUF_LEN] = {0};
++    if (strcpy_s(buf, sizeof(buf), cmd) != EOK) {
++        return -1;
++    }
++    struct AndroidWifiPrivCmd priv = { buf, (int)strlen(buf) + 1, (int)sizeof(buf) };
++    if (DriverPrivIoctl(ifname, &priv) == 0) {
++        return 0;
++    }
++    struct MtkWifiPrivCmd mtk;
++    (void)memset_s(&mtk, sizeof(mtk), 0, sizeof(mtk));
++    if (strcpy_s(mtk.buf, sizeof(mtk.buf), cmd) != EOK) {
++        return -1;
++    }
++    mtk.usedLen = (int)strlen(mtk.buf) + 1;
++    mtk.totalLen = (int)sizeof(mtk.buf);
++    return DriverPrivIoctl(ifname, &mtk);
++}
++
+ static int WpaCliCmdWpaSetSuspendMode(WifiWpaStaInterface *this, bool mode)
+ {
+     HDF_LOGI("Enter WpaCliCmdWpaSetSuspendMode, mode:%{public}d.", mode);
+@@ -1571,7 +1638,22 @@ static int WpaCliCmdWpaSetSuspendMode(WifiWpaStaInterface *this, bool mode)
+         HDF_LOGE("WpaCliCmdWpaSetSuspendMode, snprintf_s err");
+         return -1;
+     }
+-    return WpaCliCmd(cmd, buf, sizeof(buf));
++    int ret = WpaCliCmd(cmd, buf, sizeof(buf));
++    if (ret == 0) {
++        return 0;
++    }
++    /* No driver_cmd handler in wpa_supplicant ("UNKNOWN COMMAND"): give the
++     * command to the driver directly, or the WiFi chip keeps waking the host
++     * for every broadcast while the screen is off. */
++    char drvCmd[CMD_BUFFER_SIZE] = {0};
++    if (snprintf_s(drvCmd, sizeof(drvCmd), sizeof(drvCmd) - 1, "SETSUSPENDMODE %d", mode) < 0) {
++        return ret;
++    }
++    if (AndroidDriverPrivCmd(this->ifname, drvCmd) == 0) {
++        HDF_LOGI("WpaCliCmdWpaSetSuspendMode: set through the driver private command");
++        return 0;
++    }
++    return ret;
+ }
+ 
+ static int WpaCliCmdStaShellCmd(WifiWpaStaInterface *this, const char *params)
+-- 
+2.50.1
+
