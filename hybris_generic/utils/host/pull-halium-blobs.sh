@@ -409,8 +409,30 @@ pull_bluejay() {
     # --- halium_system_b.img ------------------------------------------------
     local OUT_IMG="$BLOBS/halium_system_b.img"
     local newest
+    # AOSP's HIDL-to-AIDL radio compat service (the stock rild is HIDL
+    # only, the OHOS RIL adapter speaks AIDL). Not built here: an arm64
+    # Android 16 build of /vendor/bin/hw/android.hardware.radio-service.compat
+    # plus the vendor libraries it needs (lib64/, 29 files), taken from the
+    # vendor partition of the official LineageOS build for the Sony Xperia
+    # 1 II: lineage-23.2-20261009-nightly-pdx203-signed.zip
+    # (https://mirrorbits.lineageos.org/full/pdx203/20261009/). Optional:
+    # without it there is no modem. RC_SHA256SUMS pins the set.
+    local RC_DIR="$BLOBS/radio-compat"
+    local RC_BIN="$RC_DIR/android.hardware.radio-service.compat"
+    local RC_SHA256SUMS=95b371f0ebb87331aa2a92493a7ebc327374e316be4c7e1dfec68c5e9c41b409
+    local rc_inputs=()
+    if [[ -f "$RC_BIN" ]]; then
+        if [[ "$(sha256sum < "$RC_DIR/SHA256SUMS" 2>/dev/null | cut -d' ' -f1)" != "$RC_SHA256SUMS" ]] ||
+           ! ( cd "$RC_DIR" && sha256sum -c --quiet SHA256SUMS ); then
+            echo "ERROR: $RC_DIR does not match the pinned radio compat files" >&2
+            exit 1
+        fi
+        rc_inputs=("$RC_BIN" "$RC_DIR"/lib64/*.so)
+    else
+        echo "NOTE: no $RC_BIN: the image gets no radio compat service (no modem)." >&2
+    fi
     newest="$(ls -t "$HALIUM_TAR" "$OV"/system/etc/* "$OV"/system/lib64/* \
-        "$OV"/vendor/bin/* "$OV"/vendor/etc/init/* "${BASH_SOURCE[0]}" | head -1)"
+        "$OV"/vendor/bin/* "$OV"/vendor/etc/init/* "${rc_inputs[@]}" "${BASH_SOURCE[0]}" | sed -n 1p)"
     if [[ ! -f "$OUT_IMG" || "$newest" -nt "$OUT_IMG" ]]; then
         echo "==> Building halium_system_b.img…"
         local W
@@ -418,6 +440,9 @@ pull_bluejay() {
         ( cd "$W" && tar xJf "$HALIUM_TAR" system/var/lib/lxc/android/android-rootfs.img )
         local IMG="$W/system/var/lib/lxc/android/android-rootfs.img"
         truncate -s +16M "$IMG"
+        # A whole block group (128 MiB): resize2fs adds inodes per group,
+        # and the compat service's 30 files need more than the image has.
+        [[ ${#rc_inputs[@]} -gt 0 ]] && truncate -s +128M "$IMG"
         e2fsck -fy "$IMG" > /dev/null || [[ $? -le 1 ]]
         resize2fs "$IMG" > /dev/null
 
@@ -500,6 +525,58 @@ on property:init.svc.minimedia=running
     restart oniro_sensorservice
 EOF
         put "$W/oniro-sensorservice.sh" /halium-overlay/hybris oniro-sensorservice.sh 100755 0 0 u:object_r:system_file:s0
+        if [[ ${#rc_inputs[@]} -gt 0 ]]; then
+            # The radio compat service, run from the overlay with its own
+            # libraries (they are Android 16 vendor builds, not the stock
+            # Android 17 vendor's), plus the VINTF entries for what it
+            # publishes: servicemanager only lets declared instances
+            # register, and the service aborts when IRadioConfig is refused.
+            mkd /halium-overlay/hybris/radio-compat 755 0 0 u:object_r:system_file:s0
+            mkd /halium-overlay/hybris/radio-compat/lib64 755 0 0 u:object_r:system_file:s0
+            put "$RC_BIN" /halium-overlay/hybris/radio-compat android.hardware.radio-service.compat 100755 0 0 u:object_r:system_file:s0
+            local lib
+            for lib in "$RC_DIR"/lib64/*.so; do
+                put "$lib" /halium-overlay/hybris/radio-compat/lib64 "$(basename "$lib")" 100644 0 0 u:object_r:system_file:s0
+            done
+            cat > "$W/oniro-radio-compat.rc" <<'EOF'
+# Oniro: AOSP's HIDL-to-AIDL radio compat service, for the OHOS RIL adapter
+# (AIDL radio) on top of the HIDL-only rild_exynos.
+service vendor.radio-compat /halium-overlay/hybris/radio-compat/android.hardware.radio-service.compat
+    class hal
+    user nobody
+    group system radio
+    setenv LD_LIBRARY_PATH /halium-overlay/hybris/radio-compat/lib64
+EOF
+            put "$W/oniro-radio-compat.rc" /halium-overlay/vendor/etc/init oniro-radio-compat.rc 100644 0 0 u:object_r:vendor_configs_file:s0
+            {
+                echo '<manifest version="9.0" type="device">'
+                echo '    <!-- Oniro: what the radio compat service publishes (two slots). -->'
+                echo '    <hal format="aidl">'
+                echo '        <name>android.hardware.radio.config</name>'
+                echo '        <fqname>IRadioConfig/default</fqname>'
+                echo '    </hal>'
+                local pkg
+                for pkg in data:IRadioData messaging:IRadioMessaging modem:IRadioModem \
+                           network:IRadioNetwork sim:IRadioSim voice:IRadioVoice; do
+                    echo '    <hal format="aidl">'
+                    echo "        <name>android.hardware.radio.${pkg%%:*}</name>"
+                    echo "        <fqname>${pkg#*:}/slot1</fqname>"
+                    echo "        <fqname>${pkg#*:}/slot2</fqname>"
+                    echo '    </hal>'
+                done
+                echo '</manifest>'
+            } > "$W/oniro-radio-compat.xml"
+            mkd /halium-overlay/vendor/etc/vintf 755 0 2000 u:object_r:vendor_configs_file:s0
+            mkd /halium-overlay/vendor/etc/vintf/manifest 755 0 2000 u:object_r:vendor_configs_file:s0
+            put "$W/oniro-radio-compat.xml" /halium-overlay/vendor/etc/vintf/manifest oniro-radio-compat.xml 100644 0 0 u:object_r:vendor_configs_file:s0
+            # overlayfs, not bind mounts, for a new file in an existing
+            # directory. The marker goes in vintf/, not vintf/manifest/:
+            # libvintf parses every file of manifest/, and an empty marker
+            # there voids the whole device manifest (servicemanager then
+            # refuses every AIDL HAL: keymint, boot control, ...). In vintf/
+            # it only opens fixed names; overlayfs merges manifest/ below.
+            put "$W/empty" /halium-overlay/vendor/etc/vintf .halium-overlay-dir 100644 0 0 u:object_r:vendor_configs_file:s0
+        fi
         put "$W/oniro-sensorservice.rc" /halium-overlay/vendor/etc/init oniro-sensorservice.rc 100644 0 0 u:object_r:vendor_configs_file:s0
         debugfs -w -f "$CMDS" "$IMG" > "$W/debugfs.log" 2>&1
         if grep -v -E '^debugfs[: ]|^Allocated inode|^rm: File not found|^$' "$W/debugfs.log" | grep -q .; then
