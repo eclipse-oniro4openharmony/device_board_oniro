@@ -1,0 +1,34 @@
+From d290ef273c66047c2f7e422a2458398173a2a0cc Mon Sep 17 00:00:00 2001
+From: Francesco Pham <francesco.pham1@h-partners.com>
+Date: Thu, 3 Dec 2026 12:32:10 +0000
+Subject: [PATCH] deps_guard: list libcangjie-demangle as an indirect
+ ChipsetSDK lib
+
+The cangjie_runtime part installs libcangjie-demangle.so into chipset-sdk
+with the chipsetsdk_indirect tag, but the rules do not list it, so
+deps_guard fails as soon as a product enables the Cangjie runtime.
+
+Change-Id: I1d4df060a686ab1c7ca671bedbd779fd01a411f9
+Signed-off-by: Francesco Pham <francesco.pham1@h-partners.com>
+---
+ tools/deps_guard/rules/ChipsetSDK/chipsetsdk_indirect.json | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/tools/deps_guard/rules/ChipsetSDK/chipsetsdk_indirect.json b/tools/deps_guard/rules/ChipsetSDK/chipsetsdk_indirect.json
+index d2986bf..d524574 100755
+--- a/tools/deps_guard/rules/ChipsetSDK/chipsetsdk_indirect.json
++++ b/tools/deps_guard/rules/ChipsetSDK/chipsetsdk_indirect.json
+@@ -1,4 +1,10 @@
+ [
++    {
++        "name": "cangjie_runtime:libcangjie-demangle",
++        "so_file_name": "libcangjie-demangle.so",
++        "path": "//third_party/cangjie_runtime:libcangjie-demangle",
++        "headers": []
++    },
+     {
+         "name": "access_token:accesstoken_common_cxx",
+         "so_file_name": "libaccesstoken_common_cxx.z.so",
+-- 
+2.50.1
+
