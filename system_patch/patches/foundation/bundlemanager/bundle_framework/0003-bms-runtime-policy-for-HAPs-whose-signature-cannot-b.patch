@@ -1,0 +1,718 @@
+From 17fe50dfe9ddb45c4a68f3b4945ceec4f315a91a Mon Sep 17 00:00:00 2001
+From: Francesco Pham <francesco.pham1@h-partners.com>
+Date: Fri, 4 Dec 2026 18:33:53 +0000
+Subject: [PATCH 3/3] bms: runtime policy for HAPs whose signature cannot be
+ verified
+
+Add persist.bms.unverified_hap.policy (deny | prompt | allow) for HAPs
+that fail signature verification (unsigned, untrusted or tampered) and
+for app-store release HAPs pushed from the shell:
+
+* deny: the upstream behaviour, the original error is returned.
+* prompt: BMS starts the org.oniroproject.installprompt service
+  extension with a callback stub and waits up to 120 s for the user's
+  answer. The stub accepts only that bundle, and only when it is a
+  system app. No answer or "Don't install" returns the original error.
+* allow: install without asking. Only honoured in developer mode, else
+  it falls back to prompt.
+
+An accepted HAP gets a synthetic RELEASE provision with apl normal, so
+it installs as a normal third-party app (appId "<bundle>_"); its code
+signature is not enforced. Preinstall and OTA scans never prompt.
+
+The build default is the new gn arg bundle_framework_unverified_hap_policy
+(default "prompt"). The compile-time bypass (bundle_framework_allow_unsigned_hap)
+is unchanged.
+
+Change-Id: Ic70c5e45dd18385de5cfee04f38896d3f462774d
+Signed-off-by: Francesco Pham <francesco.pham1@h-partners.com>
+---
+ appexecfwk.gni                                |  12 +
+ etc/bms.para.dac                              |   1 +
+ services/bundlemgr/BUILD.gn                   |   7 +
+ services/bundlemgr/appexecfwk_bundlemgr.gni   |   1 +
+ .../bundlemgr/include/base_bundle_installer.h |  13 +
+ .../include/bundle_install_checker.h          |   6 +-
+ .../bundlemgr/include/unverified_hap_policy.h |  63 +++++
+ .../bundlemgr/src/base_bundle_installer.cpp   |  96 +++++++-
+ .../bundlemgr/src/bundle_install_checker.cpp  |  21 +-
+ .../bundlemgr/src/bundle_permission_mgr.cpp   |  19 ++
+ .../bundlemgr/src/unverified_hap_policy.cpp   | 229 ++++++++++++++++++
+ 11 files changed, 453 insertions(+), 15 deletions(-)
+ create mode 100644 services/bundlemgr/include/unverified_hap_policy.h
+ create mode 100644 services/bundlemgr/src/unverified_hap_policy.cpp
+
+diff --git a/appexecfwk.gni b/appexecfwk.gni
+index a8f5e81..9dc4b5a 100644
+--- a/appexecfwk.gni
++++ b/appexecfwk.gni
+@@ -57,6 +57,18 @@ declare_args() {
+   #       --gn-args "bundle_framework_allow_unsigned_hap=true"
+   bundle_framework_allow_unsigned_hap = false
+ 
++  # What the installer does with a HAP that fails signature verification
++  # (unsigned, untrusted chain, another device's debug profile) or an app-store
++  # release bundle installed from the shell, when persist.bms.unverified_hap.policy
++  # is not set:
++  #   "deny"   - refuse, as upstream does;
++  #   "prompt" - ask the user on the device (dialog org.oniroproject.installprompt);
++  #   "allow"  - install silently; honoured only in developer mode.
++  # Accepted HAPs get no provision: normal apl, third-party, no ACLs. Preinstalled
++  # and OTA bundles are never covered. bundle_framework_allow_unsigned_hap=true
++  # implies "allow" without the developer-mode condition.
++  bundle_framework_unverified_hap_policy = "prompt"
++
+   ability_runtime_enable = true
+   account_enable = true
+   configpolicy_enable = true
+diff --git a/etc/bms.para.dac b/etc/bms.para.dac
+index b049aa8..ab902ff 100644
+--- a/etc/bms.para.dac
++++ b/etc/bms.para.dac
+@@ -16,3 +16,4 @@ bms.optimizing_apps.status = foundation:foundation:0755
+ bootevent.bms.main.bundles.ready = foundation:foundation:0755
+ persist.bms.data.preload = foundation:foundation:0755
+ bms.scanning_apps.status = foundation:foundation:0755
++persist.bms.unverified_hap.policy = root:root:0755
+diff --git a/services/bundlemgr/BUILD.gn b/services/bundlemgr/BUILD.gn
+index 30bd6c7..957c650 100644
+--- a/services/bundlemgr/BUILD.gn
++++ b/services/bundlemgr/BUILD.gn
+@@ -327,6 +327,13 @@ ohos_shared_library("libbms") {
+     ]
+   }
+ 
++  # Default for persist.bms.unverified_hap.policy, see appexecfwk.gni.
++  assert(bundle_framework_unverified_hap_policy == "deny" ||
++             bundle_framework_unverified_hap_policy == "prompt" ||
++             bundle_framework_unverified_hap_policy == "allow",
++         "bundle_framework_unverified_hap_policy must be deny, prompt or allow")
++  defines += [ "BMS_UNVERIFIED_HAP_DEFAULT_POLICY=\"${bundle_framework_unverified_hap_policy}\"" ]
++
+   # Warn only for the explicit opt-in: on the emulator this is the intended
+   # default, on a device image it is a release blocker.
+   if (bundle_framework_allow_unsigned_hap && !is_emulator) {
+diff --git a/services/bundlemgr/appexecfwk_bundlemgr.gni b/services/bundlemgr/appexecfwk_bundlemgr.gni
+index 5a71843..f0eded7 100644
+--- a/services/bundlemgr/appexecfwk_bundlemgr.gni
++++ b/services/bundlemgr/appexecfwk_bundlemgr.gni
+@@ -57,6 +57,7 @@ bundle_install_sources = [
+   "${services_path}/bundlemgr/src/bundle_stream_installer_host_impl.cpp",
+   "${services_path}/bundlemgr/src/bundle_util.cpp",
+   "${services_path}/bundlemgr/src/bundle_verify_mgr.cpp",
++  "${services_path}/bundlemgr/src/unverified_hap_policy.cpp",
+   "${services_path}/bundlemgr/src/data/inner_ability_info.cpp",
+   "${services_path}/bundlemgr/src/data/inner_extension_info.cpp",
+   "${services_path}/bundlemgr/src/data_clone_install_helper.cpp",
+diff --git a/services/bundlemgr/include/base_bundle_installer.h b/services/bundlemgr/include/base_bundle_installer.h
+index 7511ce1..e78ff9f 100644
+--- a/services/bundlemgr/include/base_bundle_installer.h
++++ b/services/bundlemgr/include/base_bundle_installer.h
+@@ -29,6 +29,7 @@
+ #include "bundle_data_mgr.h"
+ #include "bundle_install_checker.h"
+ #include "event_report.h"
++#include "unverified_hap_policy.h"
+ #include "hap_token_info.h"
+ #include "install_param.h"
+ #include "installer_bundle_tmp_info.h"
+@@ -426,6 +427,16 @@ private:
+         std::unordered_map<std::string, InnerBundleInfo> &infos);
+ 
+     ErrCode CheckShellInstall(std::vector<Security::Verify::HapVerifyResult> &hapVerifyRes);
++    /**
++     * @brief Applies the unverified hap policy to an install refused for its signature.
++     * @param verifyError The refusal: a signature verification failure, or a store release
++     *        bundle installed from the shell.
++     * @return Returns ERR_OK if the policy (and the user) accepted it, verifyError otherwise.
++     */
++    ErrCode AcceptUnverifiedHaps(const std::vector<std::string> &bundlePaths, const InstallParam &installParam,
++        std::vector<Security::Verify::HapVerifyResult> &hapVerifyRes, ErrCode verifyError);
++    void GetUnverifiedHapInfo(const std::string &hapPath, UnverifiedHapInfo &info) const;
++    bool AcceptsUnverifiedCodeSignature() const;
+ 
+     ErrCode CheckU1Enable(const InnerBundleInfo &info, const int32_t userId);
+ 
+@@ -1043,6 +1054,8 @@ private:
+ 
+     bool isAppExist_ = false;
+     bool isContainEntry_ = false;
++    // the haps failed signature verification and the unverified hap policy accepted them
++    bool unverifiedHapAccepted_ = false;
+     bool isAppService_ = false;
+     // used for bundle update
+     bool isFeatureNeedUninstall_ = false;
+diff --git a/services/bundlemgr/include/bundle_install_checker.h b/services/bundlemgr/include/bundle_install_checker.h
+index 82dbfd9..97283f8 100644
+--- a/services/bundlemgr/include/bundle_install_checker.h
++++ b/services/bundlemgr/include/bundle_install_checker.h
+@@ -55,6 +55,8 @@ struct InstallCheckParam {
+     Constants::AppType appType = Constants::AppType::THIRD_PARTY_APP;
+     int64_t crowdtestDeadline = Constants::INVALID_CROWDTEST_DEADLINE; // for crowdtesting type hap
+     std::string specifiedDistributionType;
++    // the haps failed verification and the unverified hap policy accepted them
++    bool isUnverifiedHapAccepted = false;
+ };
+ 
+ class BundleInstallChecker {
+@@ -72,12 +74,14 @@ public:
+      * @param bundlePaths Indicates the file paths of all HAP packages.
+      * @param hapVerifyRes Indicates the signature info.
+      * @param readFile Indicates using READ or MMAP to get content of the file.
++     * @param acceptUnverified Indicates the user or the debug policy accepted haps that fail verification:
++     *        every hap then gets an empty provision (normal apl, third-party, no appId) instead of an error.
+      * @return Returns ERR_OK if the every hap has signature info and all haps have same signature info.
+      */
+     ErrCode CheckMultipleHapsSignInfo(
+         const std::vector<std::string> &bundlePaths,
+         std::vector<Security::Verify::HapVerifyResult> &hapVerifyRes,
+-        bool readFile = false, int32_t userId = Constants::INVALID_USERID);
++        bool readFile = false, int32_t userId = Constants::INVALID_USERID, bool acceptUnverified = false);
+ 
+     /**
+      * @brief To check the hap hash param.
+diff --git a/services/bundlemgr/include/unverified_hap_policy.h b/services/bundlemgr/include/unverified_hap_policy.h
+new file mode 100644
+index 0000000..9926e2c
+--- /dev/null
++++ b/services/bundlemgr/include/unverified_hap_policy.h
+@@ -0,0 +1,63 @@
++/*
++ * Copyright (c) 2026 Eclipse Oniro for OpenHarmony contributors.
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#ifndef FOUNDATION_APPEXECFWK_SERVICES_BUNDLEMGR_INCLUDE_UNVERIFIED_HAP_POLICY_H
++#define FOUNDATION_APPEXECFWK_SERVICES_BUNDLEMGR_INCLUDE_UNVERIFIED_HAP_POLICY_H
++
++#include <cstdint>
++#include <string>
++
++#include "appexecfwk_errors.h"
++
++namespace OHOS {
++namespace AppExecFwk {
++/*
++ * What the installer does with a HAP whose signature cannot be verified
++ * (unsigned, untrusted or broken certificate chain, a debug profile for
++ * another device) or that the platform would otherwise refuse for its
++ * signing origin (an app-store release bundle installed from the shell).
++ *
++ * Read on every install from persist.bms.unverified_hap.policy:
++ *   deny   - refuse, as upstream does.
++ *   prompt - ask the user on the device; install only if they accept.
++ *   allow  - install without asking. Debug only: honoured only while
++ *            developer mode is on, otherwise treated as prompt.
++ * An unset or unknown value falls back to the build default
++ * (bundle_framework_unverified_hap_policy in appexecfwk.gni).
++ *
++ * Preinstalled and OTA bundles are never covered: they always verify.
++ */
++enum class UnverifiedHapMode : int32_t {
++    DENY = 0,
++    PROMPT = 1,
++    ALLOW = 2,
++};
++
++struct UnverifiedHapInfo {
++    std::string bundleName;
++    std::string versionName;
++    std::string label;
++    std::string compileSdkType;
++    // the install failure that led here
++    ErrCode verifyError = ERR_OK;
++};
++
++class UnverifiedHapPolicy {
++public:
++    static UnverifiedHapMode GetMode();
++    static const char *GetModeName(UnverifiedHapMode mode);
++    /**
++     * @brief Decides whether an install that failed verification may go on.
++     * Under PROMPT this blocks until the user answers the on-device dialog,
++     * the dialog cannot be shown, or the prompt times out (= deny).
++     * @param info Describes the bundle and the failure, shown to the user.
++     * @param mode The mode GetMode() returned for this install.
++     * @return Returns true if the install may continue unverified.
++     */
++    static bool Authorize(const UnverifiedHapInfo &info, UnverifiedHapMode mode);
++};
++}  // namespace AppExecFwk
++}  // namespace OHOS
++#endif  // FOUNDATION_APPEXECFWK_SERVICES_BUNDLEMGR_INCLUDE_UNVERIFIED_HAP_POLICY_H
+diff --git a/services/bundlemgr/src/base_bundle_installer.cpp b/services/bundlemgr/src/base_bundle_installer.cpp
+index 0255fc0..ee8dcda 100644
+--- a/services/bundlemgr/src/base_bundle_installer.cpp
++++ b/services/bundlemgr/src/base_bundle_installer.cpp
+@@ -52,6 +52,10 @@
+ #include "bundle_permission_mgr.h"
+ #include "bundle_resource_helper.h"
+ #include "bundle_parser.h"
++#ifdef BUNDLE_FRAMEWORK_BUNDLE_RESOURCE
++#include "bundle_resource_configuration.h"
++#include "resource_manager.h"
++#endif
+ #include "bundle_util.h"
+ #include "code_protect_bundle_info.h"
+ #include "data_clone_install_helper.h"
+@@ -1624,11 +1628,18 @@ ErrCode BaseBundleInstaller::ProcessBundleInstall(const std::vector<std::string>
+ 
+     // verify signature info for all haps
+     std::vector<Security::Verify::HapVerifyResult> hapVerifyResults;
++    unverifiedHapAccepted_ = false;
+     result = CheckMultipleHapsSignInfo(bundlePaths, installParam, hapVerifyResults);
++    if (result != ERR_OK) {
++        result = AcceptUnverifiedHaps(bundlePaths, installParam, hapVerifyResults, result);
++    }
+     CHECK_RESULT(result, "hap files check signature info failed %{public}d");
+     UpdateInstallerState(InstallerState::INSTALL_SIGNATURE_CHECKED);               // ---- 15%
+ 
+     result = CheckShellInstall(hapVerifyResults);
++    if (result == ERR_APPEXECFWK_INSTALL_RELEASE_BUNDLE_NOT_ALLOWED_FOR_SHELL) {
++        result = AcceptUnverifiedHaps(bundlePaths, installParam, hapVerifyResults, result);
++    }
+     CHECK_RESULT(result, "check shell install failed %{public}d");
+ 
+     result = CheckPreAppAllowHdcInstall(installParam, hapVerifyResults);
+@@ -5585,6 +5596,72 @@ ErrCode BaseBundleInstaller::CheckShellInstall(std::vector<Security::Verify::Hap
+ #endif
+ }
+ 
++ErrCode BaseBundleInstaller::AcceptUnverifiedHaps(const std::vector<std::string> &bundlePaths,
++    const InstallParam &installParam, std::vector<Security::Verify::HapVerifyResult> &hapVerifyRes,
++    ErrCode verifyError)
++{
++    // preinstalled and OTA bundles must verify: there is nobody to ask at boot
++    if (installParam.isPreInstallApp || installParam.isOTA || otaInstall_ || bundlePaths.empty()) {
++        return verifyError;
++    }
++    UnverifiedHapMode mode = UnverifiedHapPolicy::GetMode();
++    if (mode == UnverifiedHapMode::DENY) {
++        return verifyError;
++    }
++    UnverifiedHapInfo info;
++    info.verifyError = verifyError;
++    GetUnverifiedHapInfo(bundlePaths[0], info);
++    LOG_I(BMS_TAG_INSTALLER, "%{public}s refused for its signature (%{public}d), unverified hap policy %{public}s",
++        info.bundleName.c_str(), verifyError, UnverifiedHapPolicy::GetModeName(mode));
++    if (!UnverifiedHapPolicy::Authorize(info, mode)) {
++        return verifyError;
++    }
++    if (verifyError == ERR_APPEXECFWK_INSTALL_RELEASE_BUNDLE_NOT_ALLOWED_FOR_SHELL) {
++        // the signature verified: only the install source was refused, keep the provision
++        return ERR_OK;
++    }
++    ErrCode ret = bundleInstallChecker_->CheckMultipleHapsSignInfo(bundlePaths, hapVerifyRes, true, userId_, true);
++    if (ret == ERR_OK) {
++        unverifiedHapAccepted_ = true;
++    }
++    return ret;
++}
++
++void BaseBundleInstaller::GetUnverifiedHapInfo(const std::string &hapPath, UnverifiedHapInfo &info) const
++{
++    BundleParser bundleParser;
++    InnerBundleInfo innerBundleInfo;
++    bool isAbcCompressed = false;
++    if (bundleParser.Parse(hapPath, innerBundleInfo, isAbcCompressed) != ERR_OK) {
++        LOG_W(BMS_TAG_INSTALLER, "unverified hap: parse %{private}s failed", hapPath.c_str());
++        return;
++    }
++    info.bundleName = innerBundleInfo.GetBundleName();
++    info.versionName = innerBundleInfo.GetBaseBundleInfo().versionName;
++    const ApplicationInfo &appInfo = innerBundleInfo.GetBaseApplicationInfo();
++    info.compileSdkType = appInfo.compileSdkType;
++    info.label = appInfo.label;
++#ifdef BUNDLE_FRAMEWORK_BUNDLE_RESOURCE
++    // resolve the label in the system language so the user sees the app's name
++    std::shared_ptr<Global::Resource::ResourceManager> resourceManager(Global::Resource::CreateResourceManager());
++    std::string label;
++    if (appInfo.labelId != 0 && resourceManager != nullptr &&
++        BundleResourceConfiguration::InitResourceGlobalConfig(hapPath, resourceManager) &&
++        resourceManager->GetStringById(appInfo.labelId, label) == Global::Resource::RState::SUCCESS) {
++        info.label = label;
++    }
++#endif
++}
++
++bool BaseBundleInstaller::AcceptsUnverifiedCodeSignature() const
++{
++#ifdef BMS_ALLOW_UNSIGNED_HAP
++    return true;
++#else
++    return unverifiedHapAccepted_;
++#endif
++}
++
+ #ifdef X86_EMULATOR_MODE
+ ErrCode BaseBundleInstaller::CheckShellInstallForEmulator(std::vector<Security::Verify::HapVerifyResult> &hapVerifyRes)
+ {
+@@ -5625,6 +5702,7 @@ ErrCode BaseBundleInstaller::ParseHapFiles(
+     checkParam.appType = appType;
+     checkParam.removable = installParam.removable;
+     checkParam.isInstalledForAllUser = installParam.IsEnterpriseForAllUser();
++    checkParam.isUnverifiedHapAccepted = unverifiedHapAccepted_;
+     ErrCode ret = bundleInstallChecker_->ParseHapFiles(
+         bundlePaths, checkParam, hapVerifyRes, infos);
+     if (ret != ERR_OK) {
+@@ -7545,15 +7623,12 @@ ErrCode BaseBundleInstaller::VerifyCodeSignatureForNativeFiles(InnerBundleInfo &
+     codeSignatureParam.isPreInstalledBundle = IsDataPreloadHap(modulePath_) ? false : info.IsPreInstallApp();
+     codeSignatureParam.isCompileSdkOpenHarmony = (compileSdkType == COMPILE_SDK_TYPE_OPEN_HARMONY);
+     bundleInstallChecker_->ProcessCodeSignatureParam(verifyRes_, codeSignatureParam);
+-#ifdef BMS_ALLOW_UNSIGNED_HAP
+     auto verifyRet = InstalldClient::GetInstance()->VerifyCodeSignature(codeSignatureParam);
+-    if (verifyRet != ERR_OK) {
++    if (verifyRet != ERR_OK && AcceptsUnverifiedCodeSignature()) {
+         LOG_W(BMS_TAG_INSTALLER, "VerifyCodeSignature failed: %{public}d, but bypassing...", verifyRet);
++        return ERR_OK;
+     }
+-    return ERR_OK;
+-#else
+-    return InstalldClient::GetInstance()->VerifyCodeSignature(codeSignatureParam);
+-#endif
++    return verifyRet;
+ }
+ 
+ ErrCode BaseBundleInstaller::VerifyCodeSignatureForHap(const std::unordered_map<std::string, InnerBundleInfo> &infos,
+@@ -7591,15 +7666,12 @@ ErrCode BaseBundleInstaller::VerifyCodeSignatureForHap(const std::unordered_map<
+     codeSignatureParam.isPreInstalledBundle = IsDataPreloadHap(realHapPath) ? false : info.IsPreInstallApp();
+     codeSignatureParam.isCompressNativeLibrary = info.IsCompressNativeLibs(info.GetCurModuleName());
+     bundleInstallChecker_->ProcessCodeSignatureParam(verifyRes_, codeSignatureParam);
+-#ifdef BMS_ALLOW_UNSIGNED_HAP
+     auto verifyRet = InstalldClient::GetInstance()->VerifyCodeSignatureForHap(codeSignatureParam);
+-    if (verifyRet != ERR_OK) {
++    if (verifyRet != ERR_OK && AcceptsUnverifiedCodeSignature()) {
+         LOG_W(BMS_TAG_INSTALLER, "VerifyCodeSignatureForHap failed: %{public}d, but bypassing...", verifyRet);
++        return ERR_OK;
+     }
+-    return ERR_OK;
+-#else
+-    return InstalldClient::GetInstance()->VerifyCodeSignatureForHap(codeSignatureParam);
+-#endif
++    return verifyRet;
+ }
+ 
+ ErrCode BaseBundleInstaller::CheckSoEncryption(InnerBundleInfo &info, const std::string &cpuAbi,
+diff --git a/services/bundlemgr/src/bundle_install_checker.cpp b/services/bundlemgr/src/bundle_install_checker.cpp
+index d08ebe4..4d11e03 100644
+--- a/services/bundlemgr/src/bundle_install_checker.cpp
++++ b/services/bundlemgr/src/bundle_install_checker.cpp
+@@ -259,9 +259,24 @@ ErrCode BundleInstallChecker::CheckSysCap(const std::vector<std::string> &bundle
+ 
+ ErrCode BundleInstallChecker::CheckMultipleHapsSignInfo(
+     const std::vector<std::string> &bundlePaths,
+-    std::vector<Security::Verify::HapVerifyResult>& hapVerifyRes, bool readFile, int32_t userId)
++    std::vector<Security::Verify::HapVerifyResult>& hapVerifyRes, bool readFile, int32_t userId,
++    bool acceptUnverified)
+ {
+     LOG_D(BMS_TAG_INSTALLER, "Check multiple haps signInfo");
++    if (acceptUnverified) {
++        // The policy accepted haps that fail verification. Whatever a hap's own
++        // profile claims is untrusted, so no hap keeps any of it: all get the
++        // default provision, which is what an unsigned hap has.
++        hapVerifyRes.assign(bundlePaths.size(), Security::Verify::HapVerifyResult());
++        for (auto &verifyRes : hapVerifyRes) {
++            Security::Verify::ProvisionInfo provisionInfo;
++            provisionInfo.type = Security::Verify::ProvisionType::RELEASE;
++            provisionInfo.bundleInfo.apl = APL_NORMAL;
++            verifyRes.SetProvisionInfo(provisionInfo);
++        }
++        LOG_W(BMS_TAG_INSTALLER, "haps accepted without verified signature, provision info dropped");
++        return bundlePaths.empty() ? ERR_APPEXECFWK_INSTALL_PARAM_ERROR : ERR_OK;
++    }
+     if (bundlePaths.empty()) {
+         LOG_NOFUNC_E(BMS_TAG_INSTALLER, "check sign failed paths empty");
+         return ERR_APPEXECFWK_INSTALL_PARAM_ERROR;
+@@ -487,7 +502,9 @@ ErrCode BundleInstallChecker::ParseHapFiles(
+         }
+         newInfo.SetOrganization(provisionInfo.organization);
+ #ifndef X86_EMULATOR_MODE
+-        result = CheckBundleName(provisionInfo.bundleInfo.bundleName, newInfo.GetBundleName());
++        // an accepted unverified hap has no provision bundle name to match
++        result = checkParam.isUnverifiedHapAccepted ? ERR_OK :
++            CheckBundleName(provisionInfo.bundleInfo.bundleName, newInfo.GetBundleName());
+         if (result != ERR_OK) {
+             LOG_E(BMS_TAG_INSTALLER, "check provision bundleName failed");
+             return result;
+diff --git a/services/bundlemgr/src/bundle_permission_mgr.cpp b/services/bundlemgr/src/bundle_permission_mgr.cpp
+index 33e8d1b..61e8442 100644
+--- a/services/bundlemgr/src/bundle_permission_mgr.cpp
++++ b/services/bundlemgr/src/bundle_permission_mgr.cpp
+@@ -23,6 +23,7 @@
+ #include "parameter.h"
+ #include "privacy_kit.h"
+ #include "tokenid_kit.h"
++#include "unverified_hap_policy.h"
+ 
+ namespace OHOS {
+ namespace AppExecFwk {
+@@ -778,6 +779,15 @@ int32_t BundlePermissionMgr::InitHapToken(const InnerBundleInfo &innerBundleInfo
+         LOG_I(BMS_TAG_DEFAULT, "UnSignatureHap checkIgnore");
+         hapPolicy.checkIgnore = AccessToken::HapPolicyCheckIgnore::ACL_IGNORE_CHECK;
+     }
++#else
++    // An unverified hap has no profile, hence no ACLs. Let it have the restricted
++    // permissions it requests only under the debug policy (allow, developer
++    // mode); a hap the user accepted at the prompt gets its apl's permissions.
++    if (innerBundleInfo.GetAppId() == (innerBundleInfo.GetBundleName() + "_") &&
++        UnverifiedHapPolicy::GetMode() == UnverifiedHapMode::ALLOW) {
++        LOG_I(BMS_TAG_DEFAULT, "unverified hap checkIgnore");
++        hapPolicy.checkIgnore = AccessToken::HapPolicyCheckIgnore::ACL_IGNORE_CHECK;
++    }
+ #endif
+     auto ret = AccessToken::AccessTokenKit::InitHapToken(hapInfo, hapPolicy, tokenIdeEx, checkResult);
+     if (AccessToken::AccessTokenError::ERR_SERVICE_ABNORMAL == ret ||
+@@ -821,6 +831,15 @@ int32_t BundlePermissionMgr::UpdateHapToken(Security::AccessToken::AccessTokenID
+         LOG_I(BMS_TAG_DEFAULT, "UnSignatureHap checkIgnore");
+         hapPolicy.checkIgnore = AccessToken::HapPolicyCheckIgnore::ACL_IGNORE_CHECK;
+     }
++#else
++    // An unverified hap has no profile, hence no ACLs. Let it have the restricted
++    // permissions it requests only under the debug policy (allow, developer
++    // mode); a hap the user accepted at the prompt gets its apl's permissions.
++    if (innerBundleInfo.GetAppId() == (innerBundleInfo.GetBundleName() + "_") &&
++        UnverifiedHapPolicy::GetMode() == UnverifiedHapMode::ALLOW) {
++        LOG_I(BMS_TAG_DEFAULT, "unverified hap checkIgnore");
++        hapPolicy.checkIgnore = AccessToken::HapPolicyCheckIgnore::ACL_IGNORE_CHECK;
++    }
+ #endif
+     auto ret = AccessToken::AccessTokenKit::UpdateHapToken(tokenIdeEx, updateHapInfoParams, hapPolicy, checkResult);
+     if (AccessToken::AccessTokenError::ERR_SERVICE_ABNORMAL == ret ||
+diff --git a/services/bundlemgr/src/unverified_hap_policy.cpp b/services/bundlemgr/src/unverified_hap_policy.cpp
+new file mode 100644
+index 0000000..61f1c1c
+--- /dev/null
++++ b/services/bundlemgr/src/unverified_hap_policy.cpp
+@@ -0,0 +1,229 @@
++/*
++ * Copyright (c) 2026 Eclipse Oniro for OpenHarmony contributors.
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#include "unverified_hap_policy.h"
++
++#include <chrono>
++#include <condition_variable>
++#include <mutex>
++
++#ifdef ABILITY_RUNTIME_ENABLE
++#include "ability_manager_client.h"
++#endif
++#include "account_helper.h"
++#include "app_log_tag_wrapper.h"
++#include "bundle_mgr_service.h"
++#include "bundle_service_constants.h"
++#include "ipc_object_stub.h"
++#include "ipc_skeleton.h"
++#include "parameters.h"
++#include "want.h"
++
++namespace OHOS {
++namespace AppExecFwk {
++namespace {
++constexpr const char *POLICY_PARAM = "persist.bms.unverified_hap.policy";
++#ifdef BMS_UNVERIFIED_HAP_DEFAULT_POLICY
++constexpr const char *DEFAULT_POLICY = BMS_UNVERIFIED_HAP_DEFAULT_POLICY;
++#else
++constexpr const char *DEFAULT_POLICY = "deny";
++#endif
++constexpr const char *POLICY_DENY = "deny";
++constexpr const char *POLICY_PROMPT = "prompt";
++constexpr const char *POLICY_ALLOW = "allow";
++
++// The dialog: a preinstalled system app's ServiceExtensionAbility. It shows the
++// request and answers through the callback object passed in the want.
++constexpr const char *DIALOG_BUNDLE = "org.oniroproject.installprompt";
++constexpr const char *DIALOG_ABILITY = "InstallPromptAbility";
++constexpr const char16_t *CALLBACK_DESCRIPTOR = u"OHOS.AppExecFwk.IUnverifiedHapPromptCallback";
++constexpr uint32_t CODE_ON_RESULT = 1;
++constexpr int32_t DECISION_ALLOW = 1;
++// Past this the install is refused; the dialog closes itself at the same time.
++constexpr int32_t PROMPT_TIMEOUT_SECONDS = 120;
++
++constexpr const char *REASON_UNSIGNED = "unsigned";
++constexpr const char *REASON_UNTRUSTED = "untrusted";
++constexpr const char *REASON_STORE_RELEASE_FROM_SHELL = "store_release_from_shell";
++
++// One dialog at a time: a second unverified install waits for the first answer.
++std::mutex g_promptMutex;
++
++bool ParseMode(const std::string &value, UnverifiedHapMode &mode)
++{
++    if (value == POLICY_DENY) {
++        mode = UnverifiedHapMode::DENY;
++    } else if (value == POLICY_PROMPT) {
++        mode = UnverifiedHapMode::PROMPT;
++    } else if (value == POLICY_ALLOW) {
++        mode = UnverifiedHapMode::ALLOW;
++    } else {
++        return false;
++    }
++    return true;
++}
++
++const char *GetReason(ErrCode verifyError)
++{
++    switch (verifyError) {
++        case ERR_APPEXECFWK_INSTALL_FAILED_NO_BUNDLE_SIGNATURE:
++            return REASON_UNSIGNED;
++        case ERR_APPEXECFWK_INSTALL_RELEASE_BUNDLE_NOT_ALLOWED_FOR_SHELL:
++            return REASON_STORE_RELEASE_FROM_SHELL;
++        default:
++            return REASON_UNTRUSTED;
++    }
++}
++
++class UnverifiedHapPromptCallback : public IPCObjectStub {
++public:
++    UnverifiedHapPromptCallback() : IPCObjectStub(CALLBACK_DESCRIPTOR) {}
++    ~UnverifiedHapPromptCallback() override = default;
++
++    int OnRemoteRequest(uint32_t code, MessageParcel &data, MessageParcel &reply, MessageOption &option) override
++    {
++        if (code != CODE_ON_RESULT) {
++            return IPCObjectStub::OnRemoteRequest(code, data, reply, option);
++        }
++        if (data.ReadInterfaceToken() != CALLBACK_DESCRIPTOR) {
++            LOG_E(BMS_TAG_INSTALLER, "unverified hap prompt: bad interface token");
++            return ERR_INVALID_DATA;
++        }
++        if (!IsCallerPromptDialog()) {
++            return ERR_PERMISSION_DENIED;
++        }
++        int32_t decision = data.ReadInt32();
++        {
++            std::lock_guard<std::mutex> lock(mutex_);
++            decided_ = true;
++            allowed_ = (decision == DECISION_ALLOW);
++        }
++        cv_.notify_all();
++        reply.WriteInt32(ERR_OK);
++        return ERR_NONE;
++    }
++
++    // Returns false on timeout; allowed holds the answer otherwise.
++    bool Wait(int32_t seconds, bool &allowed)
++    {
++        std::unique_lock<std::mutex> lock(mutex_);
++        if (!cv_.wait_for(lock, std::chrono::seconds(seconds), [this] { return decided_; })) {
++            return false;
++        }
++        allowed = allowed_;
++        return true;
++    }
++
++private:
++    // Only the preinstalled dialog may answer. Requiring a system app keeps a
++    // bundle that squats the dialog's name (an unverified install is never a
++    // system app) from approving installs on the user's behalf.
++    static bool IsCallerPromptDialog()
++    {
++        int32_t uid = IPCSkeleton::GetCallingUid();
++        auto dataMgr = DelayedSingleton<BundleMgrService>::GetInstance()->GetDataMgr();
++        std::string bundleName;
++        bool isSystemApp = false;
++        if (dataMgr == nullptr || !dataMgr->GetBundleNameForUid(uid, bundleName) ||
++            bundleName != DIALOG_BUNDLE || dataMgr->IsSystemApp(bundleName, isSystemApp) != ERR_OK ||
++            !isSystemApp) {
++            LOG_E(BMS_TAG_INSTALLER, "unverified hap prompt: answer from uid %{public}d rejected", uid);
++            return false;
++        }
++        return true;
++    }
++
++    std::mutex mutex_;
++    std::condition_variable cv_;
++    bool decided_ = false;
++    bool allowed_ = false;
++};
++}  // namespace
++
++UnverifiedHapMode UnverifiedHapPolicy::GetMode()
++{
++    UnverifiedHapMode mode = UnverifiedHapMode::DENY;
++    std::string value = system::GetParameter(POLICY_PARAM, "");
++    if (!ParseMode(value, mode) && !ParseMode(DEFAULT_POLICY, mode)) {
++        mode = UnverifiedHapMode::DENY;
++    }
++#ifndef BMS_ALLOW_UNSIGNED_HAP
++    // Silent installs are a debugging aid: without developer mode, ask instead.
++    if (mode == UnverifiedHapMode::ALLOW &&
++        !system::GetBoolParameter(ServiceConstants::DEVELOPERMODE_STATE, false)) {
++        LOG_W(BMS_TAG_INSTALLER, "unverified hap policy allow needs developer mode, using prompt");
++        mode = UnverifiedHapMode::PROMPT;
++    }
++#endif
++    return mode;
++}
++
++const char *UnverifiedHapPolicy::GetModeName(UnverifiedHapMode mode)
++{
++    switch (mode) {
++        case UnverifiedHapMode::PROMPT:
++            return POLICY_PROMPT;
++        case UnverifiedHapMode::ALLOW:
++            return POLICY_ALLOW;
++        default:
++            return POLICY_DENY;
++    }
++}
++
++bool UnverifiedHapPolicy::Authorize(const UnverifiedHapInfo &info, UnverifiedHapMode mode)
++{
++    if (mode == UnverifiedHapMode::ALLOW) {
++        LOG_W(BMS_TAG_INSTALLER, "installing unverified %{public}s (%{public}d): policy allow",
++            info.bundleName.c_str(), info.verifyError);
++        return true;
++    }
++    if (mode != UnverifiedHapMode::PROMPT) {
++        return false;
++    }
++#ifdef ABILITY_RUNTIME_ENABLE
++    std::lock_guard<std::mutex> serial(g_promptMutex);
++    sptr<UnverifiedHapPromptCallback> callback = new (std::nothrow) UnverifiedHapPromptCallback();
++    if (callback == nullptr) {
++        LOG_E(BMS_TAG_INSTALLER, "unverified hap prompt: no callback");
++        return false;
++    }
++    AAFwk::Want want;
++    want.SetElementName(DIALOG_BUNDLE, DIALOG_ABILITY);
++    want.SetParam("bundleName", info.bundleName);
++    want.SetParam("versionName", info.versionName);
++    want.SetParam("label", info.label);
++    want.SetParam("compileSdkType", info.compileSdkType);
++    want.SetParam("reason", std::string(GetReason(info.verifyError)));
++    want.SetParam("errorCode", static_cast<int32_t>(info.verifyError));
++    want.SetParam("timeoutSeconds", PROMPT_TIMEOUT_SECONDS);
++    want.SetParam("callback", sptr<IRemoteObject>(callback));
++
++    int32_t userId = AccountHelper::GetCurrentActiveUserId();
++    std::string identity = IPCSkeleton::ResetCallingIdentity();
++    ErrCode err = AAFwk::AbilityManagerClient::GetInstance()->StartExtensionAbility(
++        want, nullptr, userId, ExtensionAbilityType::SERVICE);
++    IPCSkeleton::SetCallingIdentity(identity);
++    if (err != ERR_OK) {
++        LOG_E(BMS_TAG_INSTALLER, "unverified hap prompt: start dialog failed %{public}d", err);
++        return false;
++    }
++    LOG_I(BMS_TAG_INSTALLER, "unverified hap prompt shown for %{public}s (%{public}d)",
++        info.bundleName.c_str(), info.verifyError);
++
++    bool allowed = false;
++    if (!callback->Wait(PROMPT_TIMEOUT_SECONDS, allowed)) {
++        LOG_W(BMS_TAG_INSTALLER, "unverified hap prompt for %{public}s timed out", info.bundleName.c_str());
++        return false;
++    }
++    LOG_I(BMS_TAG_INSTALLER, "unverified hap prompt for %{public}s: user %{public}s",
++        info.bundleName.c_str(), allowed ? "allowed" : "denied");
++    return allowed;
++#else
++    LOG_E(BMS_TAG_INSTALLER, "unverified hap prompt needs ability_runtime");
++    return false;
++#endif
++}
++}  // namespace AppExecFwk
++}  // namespace OHOS
+-- 
+2.50.1
+

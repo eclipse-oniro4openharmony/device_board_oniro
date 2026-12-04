@@ -1,0 +1,66 @@
+From c6fdfb732eddb9076f0531b1a49750a5b4d772ce Mon Sep 17 00:00:00 2001
+From: Francesco Pham <francesco.pham1@h-partners.com>
+Date: Fri, 4 Dec 2026 18:33:52 +0000
+Subject: [PATCH 2/3] bms: skip code signature enforcement for any SDK when the
+ kernel lacks it
+
+installd skipped enforce-code-sign only for HAPs whose compileSdkType is
+OpenHarmony when the kernel has no OH code signing. HAPs built with the
+HarmonyOS SDK carry cs_version != 0, so installd still issued
+FS_IOC_ENABLE_CODE_SIGN, which the GKI kernel answers with ENOTTY, and
+the install failed with 9568393 even though the HAP signature itself was
+valid.
+
+Without kernel support nothing is enforced at run time, so the check
+cannot protect anything for either SDK: skip it whenever
+IsSupportOHCodeSign() is false. HarmonyOS HAPs now install unmodified.
+
+Change-Id: I2859d0e9897d5fdeebe1571e895471b5fd407f39
+Signed-off-by: Francesco Pham <francesco.pham1@h-partners.com>
+---
+ .../bundlemgr/src/installd/installd_host_impl.cpp    | 12 ++++++++++--
+ .../bundlemgr/src/installd/installd_operator.cpp     |  5 +++--
+ 2 files changed, 13 insertions(+), 4 deletions(-)
+
+diff --git a/services/bundlemgr/src/installd/installd_host_impl.cpp b/services/bundlemgr/src/installd/installd_host_impl.cpp
+index a9c06d2..bec9eb3 100644
+--- a/services/bundlemgr/src/installd/installd_host_impl.cpp
++++ b/services/bundlemgr/src/installd/installd_host_impl.cpp
+@@ -2522,8 +2522,16 @@ ErrCode InstalldHostImpl::VerifyCodeSignatureForHap(const CodeSignatureParam &co
+         return ERR_APPEXECFWK_INSTALLD_PERMISSION_DENIED;
+     }
+     ErrCode ret = ERR_OK;
+-    if (codeSignatureParam.isCompileSdkOpenHarmony && !Security::CodeSign::CodeSignUtils::IsSupportOHCodeSign()) {
+-        LOG_D(BMS_TAG_INSTALLD, "code signature is not supported");
++    // Upstream skips enforcement only for OpenHarmony-compiled apps on a platform
++    // without OH code signing, and enforces it for everything else (HarmonyOS
++    // apps). Enforcement means the OHOS-kernel-only FS_IOC_ENABLE_CODE_SIGN
++    // ioctl, which a kernel without the OH code-sign patches answers with
++    // ENOTTY, so a HarmonyOS HAP could never install here even though its
++    // HAP signature verified. Without OH code signing there is nothing to
++    // enforce for any app: skip it regardless of compileSdkType.
++    if (!Security::CodeSign::CodeSignUtils::IsSupportOHCodeSign()) {
++        LOG_D(BMS_TAG_INSTALLD, "code signature is not supported, compileSdkOpenHarmony: %{public}d",
++            codeSignatureParam.isCompileSdkOpenHarmony);
+         return ret;
+     }
+     Security::CodeSign::EntryMap entryMap;
+diff --git a/services/bundlemgr/src/installd/installd_operator.cpp b/services/bundlemgr/src/installd/installd_operator.cpp
+index 5dc3b6a..49842ba 100644
+--- a/services/bundlemgr/src/installd/installd_operator.cpp
++++ b/services/bundlemgr/src/installd/installd_operator.cpp
+@@ -2395,8 +2395,9 @@ ErrCode InstalldOperator::PerformCodeSignatureCheck(const CodeSignatureParam &co
+     const Security::CodeSign::EntryMap &entryMap)
+ {
+     ErrCode ret = ERR_OK;
+-    if (codeSignatureParam.isCompileSdkOpenHarmony &&
+-        !Security::CodeSign::CodeSignUtils::IsSupportOHCodeSign()) {
++    // Same as InstalldHostImpl::VerifyCodeSignatureForHap: without OH code
++    // signing, skip enforcement for HarmonyOS-compiled apps too.
++    if (!Security::CodeSign::CodeSignUtils::IsSupportOHCodeSign()) {
+         LOG_D(BMS_TAG_INSTALLD, "code signature is not supported");
+         return ret;
+     }
+-- 
+2.50.1
+
