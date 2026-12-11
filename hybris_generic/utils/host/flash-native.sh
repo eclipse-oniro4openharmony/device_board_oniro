@@ -36,6 +36,21 @@
 #     different flow, through fastbootd: see flash_bluejay below and
 #     `flash-native.sh --help`.
 #
+#   mimir Volla Tablet (mimir) — MT8781, Halium 13, boot header v4
+#     super          <- out/hybris_generic/mimir/super.img          (kernel/mimir/build_super_img.sh)
+#     boot_a         <- out/hybris_generic/mimir/boot-chainload.img (kernel/mimir/build_boot_img_chainload.sh)
+#     vendor_boot_a  <- kernel/linux/volla-mimir/out/vendor_boot.img (kernel/mimir/build_kernel.sh;
+#                       carries "hardware=mimir" and the matching modules)
+#     dtbo_a         <- kernel/linux/volla-mimir/out/dtbo.img
+#     --firmware adds, flashed first: halium-blobs/mimir/firmware/<part>.img
+#                       -> <part>_a and firmware/unslotted/<part>.img -> <part>
+#                       (pull-halium-blobs.sh -d mimir: the Android 13 set
+#                       ubports-installer flashes — preloader, lk, tee, modem,
+#                       co-processors, vbmeta with verity off, csci, logo).
+#                       Needed once, coming from Volla OS: its newer
+#                       firmware does not match the Halium 13 vendor.
+#     Then `set_active a` — last, so a failed flash leaves the slot alone.
+#
 # `super` carries the OHOS partitions *and* the Halium ones, and its LP
 # geometry is per-device: flash only a super.img produced by the matching
 # kernel/<device>/build_super_img.sh.
@@ -105,6 +120,8 @@ Devices:
   ansuz | plinius    Volla Phone Plinius  super, boot_a, init_boot_a, vendor_boot_a
   bluejay | pixel6a  Google Pixel 6a      logical partitions in fastbootd, boot_b;
                      options of its own, see the end of this text
+  mimir | tablet     Volla Tablet         super, boot_a, vendor_boot_a, dtbo_a;
+                     then makes slot a active
 
 Options:
   -d, --device NAME        device to flash                    (env HYBRIS_DEVICE)
@@ -120,8 +137,8 @@ Options:
                            --only boot_a,init_boot_a  (skips the 3 GB super);
                            --only none flashes nothing — pair it with --wipe
       --image PART=PATH    override the image flashed to PART (repeatable)
-      --firmware           ansuz: also flash the firmware set from
-                           halium-blobs/ansuz/firmware/ (dtbo, lk, preloader,
+      --firmware           ansuz, mimir: also flash the firmware set from
+                           halium-blobs/<device>/firmware/ (dtbo, lk, preloader,
                            co-processors) to slot a, before the OS images
   -w, --wipe               wipe /data: erase the `userdata` partition before
                            flashing (OHOS reformats it on the next boot).
@@ -218,6 +235,7 @@ done
 # Device table — partition name, image, and whether it must exist.
 # ---------------------------------------------------------------------------
 declare -a PART=() IMG=() REQ=()
+SET_ACTIVE=""
 add_artifact() { PART+=("$1"); IMG+=("$2"); REQ+=("$3"); }
 
 case "$DEVICE" in
@@ -249,15 +267,34 @@ case "$DEVICE" in
         DEVICE="bluejay"
         DEVICE_LABEL="Google Pixel 6a (bluejay)"
         ;;
+    mimir|tablet)
+        DEVICE="mimir"
+        DEVICE_LABEL="Volla Tablet (mimir)"
+        if (( FIRMWARE )); then
+            FW_DIR="$(cd "$HERE/../../halium-blobs/mimir" 2>/dev/null && pwd)/firmware"
+            [[ -d "$FW_DIR" ]] || die "--firmware: halium-blobs/mimir/firmware missing — run pull-halium-blobs.sh -d mimir"
+            for fw in "$FW_DIR"/*.img; do
+                add_artifact "$(basename "$fw" .img)_a" "$fw" required
+            done
+            for fw in "$FW_DIR"/unslotted/*.img; do
+                add_artifact "$(basename "$fw" .img)" "$fw" required
+            done
+        fi
+        add_artifact super         "$OUT/mimir/super.img"          required
+        add_artifact boot_a        "$OUT/mimir/boot-chainload.img" required
+        add_artifact vendor_boot_a "$OHOS_ROOT/kernel/linux/volla-mimir/out/vendor_boot.img" required
+        add_artifact dtbo_a        "$OHOS_ROOT/kernel/linux/volla-mimir/out/dtbo.img"        required
+        SET_ACTIVE=a
+        ;;
     "")
-        die "no device selected — pass -d x23, -d ansuz or -d bluejay (or set HYBRIS_DEVICE)"
+        die "no device selected — pass -d x23, -d ansuz, -d bluejay or -d mimir (or set HYBRIS_DEVICE)"
         ;;
     *)
-        die "unknown device '$DEVICE' — known: x23 (vidofnir), ansuz (plinius), bluejay (pixel6a)"
+        die "unknown device '$DEVICE' — known: x23 (vidofnir), ansuz (plinius), bluejay (pixel6a), mimir (tablet)"
         ;;
 esac
 
-(( ! FIRMWARE )) || [[ "$DEVICE" == "ansuz" ]] || die "--firmware is ansuz-only"
+(( ! FIRMWARE )) || [[ "$DEVICE" == ansuz || "$DEVICE" == mimir ]] || die "--firmware is ansuz/mimir-only"
 if [[ "$DEVICE" != bluejay ]]; then
     [[ -z "$BJ_PARTS" && $BJ_DELETE_UT == 0 && $BJ_BOOT == ram && $BJ_STOCK_BOOT == 1 ]] \
         || die "--parts, --delete-ut, --boot and --no-stock-boot are bluejay-only"
@@ -693,6 +730,13 @@ if (( n )); then
     if [[ -n "$REMOTE" ]]; then
         sh_remote rm -f "${SRC[@]}"      # the relay's /tmp is usually tmpfs
     fi
+fi
+
+# mimir: Volla OS runs from slot b; our images are in slot a.  Switched only
+# now, after every flash has succeeded.
+if [[ -n "$SET_ACTIVE" ]]; then
+    echo "==> Making slot $SET_ACTIVE active"
+    fb set_active "$SET_ACTIVE"
 fi
 
 if (( REBOOT )); then

@@ -1,8 +1,6 @@
-diff --git a/deviceinfo b/deviceinfo
-index e5acea3..73cf53f 100644
 --- a/deviceinfo
 +++ b/deviceinfo
-@@ -4,8 +4,8 @@ deviceinfo_codename="mimir"
+@@ -4,8 +4,8 @@
  deviceinfo_arch="aarch64"
  deviceinfo_kernel_source="https://gitlab.com/ubports/porting/reference-device-ports/halium13/volla-tablet/android_kernel_volla_mt8781.git"
  deviceinfo_kernel_source_branch="halium-13.0"

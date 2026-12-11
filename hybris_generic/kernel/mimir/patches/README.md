@@ -39,15 +39,12 @@ clean tree — a failure is a real error (the build aborts).
 
 | Patch | Patches | Why |
 |---|---|---|
-| `ohos-adaptation.patch` | `drivers/`, `include/`, `kernel/fork.c`, … | OHOS kernel drivers: hilog, accesstokenid, blackbox, hievent, binder token-id, … |
+| `ohos-adaptation.patch` | `drivers/`, `include/`, `kernel/fork.c`, … | OHOS kernel drivers: hilog, accesstokenid, blackbox, hievent, binder token-id, … — the X23 patch with its `drivers/Kconfig` and `drivers/Makefile` hunks regenerated for this tree |
 | `hdf.patch` (+ `hdf_patch.sh`) | HDF driver framework | applied via the helper script — it also symlinks/copies the in-tree HDF repos |
+| `hmdfs.patch`, `sharefs.patch` | `fs/` | the OHOS hmdfs and sharefs filesystems (same as the X23) |
+| `hyperhold.patch` (+ `hyperhold_patch.sh`) | `mm/`, `drivers/block/zram/` | HYPERHOLD, applied via the helper script (same as the X23) |
 
 To add a kernel-source patch, drop a `*.patch` here — `build_kernel.sh`
-globs the directory (skipping `hdf.patch`, which the helper script owns).
+globs the directory (skipping `hdf.patch` and `hyperhold.patch`, which the helper scripts own).
 Patches apply in glob (alphabetical) order; prefix with `NN-` if a
 specific order is required.
-
-> The X23 (`kernel/x23/`) additionally carries a `sharefs.patch` here that
-> ports the OHOS `sharefs` filesystem. mimir does not — if the tablet's
-> file picker needs `/storage/Users` access for normal apps, the same
-> port applies (see `kernel/x23/patches/kernel-source/sharefs.patch`).

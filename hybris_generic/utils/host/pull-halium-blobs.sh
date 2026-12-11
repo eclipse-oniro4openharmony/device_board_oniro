@@ -13,6 +13,7 @@
 #   -d ansuz  Volla Phone Plinius (ansuz)     Halium 14  -> halium-blobs/ansuz/
 #   -d bluejay Google Pixel 6a (bluejay)      Halium 16  -> halium-blobs/bluejay/
 #             (Google factory image + UBports CI; see pull_bluejay)
+#   -d mimir  Volla Tablet (mimir)            Halium 13  -> halium-blobs/mimir/
 #
 # One-time, host-side.  The blobs are not checked in (Volla-licensed,
 # 1.5–2.5 GB per device) but the SHA256 pins tie them to specific
@@ -63,7 +64,7 @@ KEEP_DOWNLOADS=1
 
 usage() {
     cat <<'EOF'
-Usage: pull-halium-blobs.sh [-d x23|ansuz|bluejay] [--clean-downloads]
+Usage: pull-halium-blobs.sh [-d x23|ansuz|bluejay|mimir] [--clean-downloads]
 
 Fetch the Halium blobs for a hybris_generic device from public,
 SHA256-pinned upstream downloads.  No Ubuntu Touch install needed.
@@ -72,6 +73,7 @@ Options:
   -d, --device NAME     x23 | vidofnir  (default)   -> halium-blobs/
                         ansuz | plinius             -> halium-blobs/ansuz/
                         bluejay | pixel6a           -> halium-blobs/bluejay/
+                        mimir | tablet              -> halium-blobs/mimir/
                                                        (env HYBRIS_DEVICE)
       --clean-downloads delete the fetched archives when done (they are
                         kept by default — re-fetching takes minutes)
@@ -93,7 +95,8 @@ case "$DEVICE" in
     x23|vidofnir)  DEVICE=x23 ;;
     ansuz|plinius) DEVICE=ansuz ;;
     bluejay|pixel6a) DEVICE=bluejay ;;
-    *) echo "Error: unknown device '$DEVICE' — known: x23 (vidofnir), ansuz (plinius), bluejay (pixel6a)" >&2; exit 1 ;;
+    mimir|tablet)  DEVICE=mimir ;;
+    *) echo "Error: unknown device '$DEVICE' — known: x23 (vidofnir), ansuz (plinius), bluejay (pixel6a), mimir (tablet)" >&2; exit 1 ;;
 esac
 
 # ---------------------------------------------------------------------------
@@ -598,8 +601,222 @@ EOF
     echo "Next: bash device/board/oniro/hybris_generic/kernel/bluejay/build_partition_imgs.sh"
 }
 
+# ===========================================================================
+# Volla Tablet (mimir) — Halium 13, MT8781 (an MT6789 / Helio G99 part)
+# ===========================================================================
+# The Ubuntu Touch stack, as ubports-installer + one OTA leave a tablet:
+#
+#   1. bootstrap zip (installer-configs v2 devices/mimir.json, the
+#      "bootstrap" step): the Android 13 firmware set UT flashes to slot a
+#      (preloader, tee, md1img, the co-processors, vbmeta, csci, logo).
+#   2. system-image 24.04-2.x/arm64/android9plus/stable/mimir version 2
+#      (tag 24.04-2.2, device=20261021, firmware=20260113):
+#        device-*.tar.xz   -> android-rootfs.img (Halium 13 /system)
+#        firmware-*.tar.xz -> vendor.img (TQ3A build 48), lk, pi_img — the
+#                             images UT OTAs refresh over the bootstrap's
+#        boot-*.tar.xz     -> the Halium boot, vendor_boot, dtbo
+#
+# Outputs (halium-blobs/mimir/):
+#   halium_vendor_a.img   the firmware tarball's vendor (ext4).  The
+#                         bootstrap's vendor_dlkm is NOT used: it holds the
+#                         stock kernel's modules, ours come from vendor_boot.
+#   halium_system_a.img   android-rootfs.img + the UT port's Android-side
+#                         overlay (see below)
+#   ut-boot/{boot,vendor_boot,dtbo}.img  the pristine Halium boot chain:
+#                         chainload ramdisk donor + the UT restore kit
+#   firmware/<part>.img   -> <part>_a  (flash-native.sh -d mimir --firmware)
+#   firmware/unslotted/<part>.img -> <part>
+#
+# The overlay baked into halium_system_a.img (from the port repo
+# gitlab.com/ubports/porting/reference-device-ports/halium13/volla-tablet/
+# volla-mimir, overlay/system/usr/share/halium-overlay):
+#   /system/etc/prop.halium  Halium init reads it as an override file (the
+#       image ships it empty).  ro.hardware.egl=mali is the one that
+#       matters: the vendor's "meow" MTK EGL wrapper does not load.
+#   /halium-overlay/vendor/etc/init/android.hardware.neuralnetworks-shim-
+#       service-mtk.rc  marks the MTK NN HAL disabled (androidd binds it
+#       over the vendor's, see androidd.c halium_overlay()).
+# The port's other overlay files are UT-only (PulseAudio-format audio
+# policy, an SELinux-stub vndservicemanager, zram/swap tuning) and are left
+# out, as on the X23.
+pull_mimir() {
+    local BLOBS="$BLOBS_ROOT/mimir"
+    local DL="$BLOBS/downloads"
+    mkdir -p "$BLOBS" "$DL"
+
+    local BOOTSTRAP_URL="https://volla.tech/filedump/volla-mimir-13.0-ubports-installer-bootstrap.zip"
+    local BOOTSTRAP_SHA256="1d3aaa0e78834e9e6667c43c79ef748737b5264c0c6641917636240484be022c"
+    local BOOTSTRAP_ZIP="$DL/bootstrap.zip"
+    local DEVICE_TAR_URL="https://system-image.ubports.com/pool/device-332dd370a29c939f802f4f42174cf013ffc3c365d4df5e68352f3ea08e60ada8.tar.xz"
+    local DEVICE_TAR_SHA256="304b64fba488fd9c1a2430b0921208d1ee45f890d67e85cdd7b9e94ff7fbf761"
+    local DEVICE_TAR="$DL/device.tar.xz"
+    local BOOT_TAR_URL="https://system-image.ubports.com/pool/boot-7cb1141be4ca8a5b4335f4e559c17f119fd2eb56e6578e51edc0121a2ccfa757.tar.xz"
+    local BOOT_TAR_SHA256="0d449d4e4b30d109108fa2c655f52c601fe64edb1ae965797c99d8ec8916f993"
+    local BOOT_TAR="$DL/boot.tar.xz"
+    local FIRMWARE_TAR_URL="https://system-image.ubports.com/pool/firmware-ed6cc4d004add5e5e6b097a00449312af348f317c442eefb2abf304798964b2f.tar.xz"
+    local FIRMWARE_TAR_SHA256="2bbf05729c131abc9f95eff1f43602b2c824d3670a89ed83b65151eda824ca74"
+    local FIRMWARE_TAR="$DL/firmware.tar.xz"
+
+    # --- halium_vendor_a.img + firmware/ -------------------------------------
+    local STAMP="$BLOBS/.firmware-sha256"
+    local STAMP_VAL="$BOOTSTRAP_SHA256 $FIRMWARE_TAR_SHA256"
+    if [[ ! -f "$BLOBS/halium_vendor_a.img" || ! -d "$BLOBS/firmware" \
+       || "$(cat "$STAMP" 2>/dev/null)" != "$STAMP_VAL" ]]; then
+        fetch "$FIRMWARE_TAR_URL" "$FIRMWARE_TAR" "$FIRMWARE_TAR_SHA256" "205 MB"
+        fetch "$BOOTSTRAP_URL" "$BOOTSTRAP_ZIP" "$BOOTSTRAP_SHA256" "521 MB"
+        echo "==> Extracting the firmware tarball…"
+        rm -rf "$DL/partitions" "$BLOBS/firmware"
+        tar xJf "$FIRMWARE_TAR" -C "$DL"
+        mv "$DL/partitions/vendor.img" "$BLOBS/halium_vendor_a.img"
+        touch "$BLOBS/halium_vendor_a.img"   # see the halium_system_a note below
+
+        echo "==> Extracting the bootstrap firmware set…"
+        mkdir -p "$BLOBS/firmware/unslotted"
+        local f
+        # <zip member>:<partition>, in the order the installer flashes them
+        for f in preloader_tb8781p1_64.bin:preloader md1img.img:md1img \
+                 spmfw.img:spmfw dpm.img:dpm scp.img:scp sspm.img:sspm \
+                 mcupm.img:mcupm gz.img:gz tee.img:tee vbmeta.img:vbmeta; do
+            unzip -p "$BOOTSTRAP_ZIP" "${f%%:*}" > "$BLOBS/firmware/${f##*:}.img"
+        done
+        unzip -p "$BOOTSTRAP_ZIP" csci.ini > "$BLOBS/firmware/unslotted/csci.img"
+        unzip -p "$BOOTSTRAP_ZIP" logo.bin > "$BLOBS/firmware/unslotted/logo.img"
+        # The OTA's newer lk / pi_img replace the bootstrap's.
+        mv "$DL/partitions/lk.img" "$DL/partitions/pi_img.img" "$BLOBS/firmware/"
+        rm -rf "$DL/partitions"
+
+        # vbmeta: the installer flashes it with `--disable-verity`, which
+        # fastboot implements by setting AVB_VBMETA_IMAGE_FLAGS_HASHTREE_DISABLED
+        # (bit 0 of the big-endian flags word at offset 120).  Do it here so
+        # flash-native.sh can flash every firmware image the same way.
+        python3 - "$BLOBS/firmware/vbmeta.img" <<'PYEOF'
+import struct, sys
+p = sys.argv[1]
+b = bytearray(open(p, 'rb').read())
+assert b[:4] == b'AVB0', 'not an AVB vbmeta image'
+flags, = struct.unpack_from('>I', b, 120)
+struct.pack_into('>I', b, 120, flags | 1)
+open(p, 'wb').write(b)
+PYEOF
+        echo "$STAMP_VAL" > "$STAMP"
+    fi
+
+    # --- ut-boot/{boot,vendor_boot,dtbo}.img ---------------------------------
+    if [[ ! -f "$BLOBS/ut-boot/boot.img" \
+       || "$(cat "$BLOBS/ut-boot/.sha256" 2>/dev/null)" != "$BOOT_TAR_SHA256" ]]; then
+        fetch "$BOOT_TAR_URL" "$BOOT_TAR" "$BOOT_TAR_SHA256" "55 MB"
+        echo "==> Extracting the pristine Halium boot chain…"
+        rm -rf "$BLOBS/ut-boot"
+        mkdir -p "$BLOBS/ut-boot"
+        tar xJf "$BOOT_TAR" -C "$BLOBS/ut-boot" --strip-components=1 partitions/
+        echo "$BOOT_TAR_SHA256" > "$BLOBS/ut-boot/.sha256"
+    fi
+
+    # --- halium_system_a.img -------------------------------------------------
+    local OUT_IMG="$BLOBS/halium_system_a.img"
+    if [[ ! -f "$OUT_IMG" || "${BASH_SOURCE[0]}" -nt "$OUT_IMG" ]]; then
+        fetch "$DEVICE_TAR_URL" "$DEVICE_TAR" "$DEVICE_TAR_SHA256" "131 MB"
+        echo "==> Building halium_system_a.img…"
+        local W
+        W="$(mktemp -d)"
+        ( cd "$W" && tar xJf "$DEVICE_TAR" system/var/lib/lxc/android/android-rootfs.img )
+        local IMG="$W/system/var/lib/lxc/android/android-rootfs.img"
+        # It ships with 31 free blocks and 28 free inodes.
+        truncate -s +16M "$IMG"
+        e2fsck -fy "$IMG" > /dev/null || [[ $? -le 1 ]]
+        resize2fs "$IMG" > /dev/null
+
+        cat > "$W/prop.halium" <<'PROPEOF'
+# Oniro: from the Ubuntu Touch volla-mimir port's prop.halium
+ro.product.vendor.device=mimir
+ro.product.model=Volla Tablet
+ro.product.vendor.model=Volla Tablet
+ro.product.vendor.manufacturer=Volla
+# Mali GLES directly: the vendor's ro.hardware.egl=meow MTK wrapper fails
+ro.hardware.egl=mali
+PROPEOF
+        cat > "$W/nn-shim.rc" <<'RCEOF'
+service neuralnetworks_hal_service_shim_mtk /vendor/bin/hw/android.hardware.neuralnetworks-shim-service-mtk
+    class hal
+    user system
+    group system
+    group system readproc
+    task_profiles NNApiHALPerformance
+    disabled
+
+on post-fs-data
+    mkdir /data/vendor/nn 0775 system system
+
+on post-fs-data
+    mkdir /data/vendor/nn/debug_plus 0775 system system
+RCEOF
+
+        local CMDS="$W/debugfs.cmds" n=0
+        : > "$CMDS"
+        put() {   # put SRC DIR NAME MODE UID GID LABEL
+            local lbl="$W/label$((n++))"
+            printf '%s\0' "$7" > "$lbl"
+            {
+                echo "cd $2"
+                echo "rm $3"
+                echo "write $1 $3"
+                echo "sif $3 mode 0$4"
+                echo "sif $3 uid $5"
+                echo "sif $3 gid $6"
+                echo "ea_set -f $lbl $3 security.selinux"
+            } >> "$CMDS"
+        }
+        mkd() {   # mkd PATH MODE UID GID LABEL
+            local lbl="$W/label$((n++))" parent="${1%/*}" base="${1##*/}"
+            printf '%s\0' "$5" > "$lbl"
+            {
+                echo "cd ${parent:-/}"
+                echo "mkdir $base"
+                echo "sif $base mode 040$2"
+                echo "sif $base uid $3"
+                echo "sif $base gid $4"
+                echo "ea_set -f $lbl $base security.selinux"
+            } >> "$CMDS"
+        }
+        put "$W/prop.halium" /system/etc prop.halium 100644 0 0 u:object_r:system_file:s0
+        mkd /halium-overlay 755 0 0 u:object_r:system_file:s0
+        mkd /halium-overlay/vendor 755 0 2000 u:object_r:vendor_file:s0
+        mkd /halium-overlay/vendor/etc 755 0 2000 u:object_r:vendor_configs_file:s0
+        mkd /halium-overlay/vendor/etc/init 755 0 2000 u:object_r:vendor_configs_file:s0
+        put "$W/nn-shim.rc" /halium-overlay/vendor/etc/init \
+            android.hardware.neuralnetworks-shim-service-mtk.rc 100644 0 0 u:object_r:vendor_configs_file:s0
+        debugfs -w -f "$CMDS" "$IMG" > "$W/debugfs.log" 2>&1
+        # `rm` of a not-yet-existing file reports "File not found": benign.
+        if grep -v '^rm: File not found' "$W/debugfs.log" \
+                | grep -qiE 'error|not found|could not'; then
+            cat "$W/debugfs.log" >&2
+            rm -rf "$W"
+            echo "ERROR: debugfs failed while baking the overlay" >&2
+            exit 1
+        fi
+        e2fsck -fn "$IMG" > /dev/null
+        mv "$IMG" "$OUT_IMG"
+        # tar preserves the upstream build date; stamp it so derived images
+        # in out/ see it as new (build_super_img.sh -nt checks).
+        touch "$OUT_IMG"
+        rm -rf "$W"
+    fi
+
+    (( KEEP_DOWNLOADS )) || rm -rf "$DL"
+
+    echo
+    echo "Halium blobs ready:"
+    ls -lh "$BLOBS"/halium_*.img "$BLOBS"/ut-boot/*.img
+    echo "Firmware set for flash-native.sh -d mimir --firmware:"
+    echo "  $(cd "$BLOBS/firmware" && ls *.img unslotted/*.img | tr '\n' ' ')"
+    echo
+    echo "Next: bash device/board/oniro/hybris_generic/kernel/mimir/build_kernel.sh"
+    echo "      bash device/board/oniro/hybris_generic/kernel/mimir/build_super_img.sh"
+}
+
 case "$DEVICE" in
     x23)     pull_x23 ;;
     ansuz)   pull_ansuz ;;
     bluejay) pull_bluejay ;;
+    mimir)   pull_mimir ;;
 esac

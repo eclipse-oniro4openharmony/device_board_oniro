@@ -24,7 +24,7 @@
 # an unsubstituted placeholder means an X23-era build, where every new
 # per-device branch below must stay inert.
 HYBRIS_DEVICE="@HYBRIS_DEVICE@"
-case "$HYBRIS_DEVICE" in ansuz|bluejay) ;; *) HYBRIS_DEVICE=x23 ;; esac
+case "$HYBRIS_DEVICE" in ansuz|bluejay|mimir) ;; *) HYBRIS_DEVICE=x23 ;; esac
 
 # ---------------------------------------------------------------------------
 # Stage -1 (ansuz) — recovery/charger passthrough.  On the Plinius the
