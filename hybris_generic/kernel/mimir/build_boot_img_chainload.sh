@@ -29,7 +29,10 @@ CHAINLOAD_INIT="${CHAINLOAD_INIT:-$OHOS_ROOT/device/board/oniro/hybris_generic/l
 MKBOOT_DIR="$KERNEL_TREE/build-dir/downloads/android_system_tools_mkbootimg"
 MKBOOTIMG="$MKBOOT_DIR/mkbootimg.py"
 UNPACK_BOOTIMG="$MKBOOT_DIR/unpack_bootimg.py"
-OUTPUT="$OHOS_ROOT/out/hybris_generic/mimir/boot-chainload.img"
+AVBTOOL="$KERNEL_TREE/build-dir/downloads/avb/avbtool"
+BOOT_PART_SIZE=67108864    # boot_a, 64 MiB
+OUTPUT="${OUTPUT:-$OHOS_ROOT/out/hybris_generic/mimir/boot-chainload.img}"
+# CHAINLOAD_EXTRA_CMDLINE: extra kernel arguments for a debug image.
 # OHOS-patched kernel built by build_kernel.sh (Image.gz inside boot.img).
 # When present, we substitute it for the live boot_a kernel so the running
 # kernel carries our OHOS staging drivers (access_tokenid, hilog, hievent,
@@ -178,11 +181,18 @@ mkdir -p "$(dirname "$OUTPUT")"
 "$MKBOOTIMG" \
     --kernel  "$WORK/unpack/kernel" \
     --ramdisk "$SPLICED" \
-    --cmdline "PAD=xxxxxxxxxxxxxxx lsm=selinux androidboot.selinux=permissive" \
+    --cmdline "PAD=xxxxxxxxxxxxxxx lsm=selinux androidboot.selinux=permissive${CHAINLOAD_EXTRA_CMDLINE:+ $CHAINLOAD_EXTRA_CMDLINE}" \
     --header_version 4 \
     --os_version 13.0.0 \
     --os_patch_level 2025-01 \
     --output  "$OUTPUT"
+
+# AVB hash footer.  vbmeta chains `boot` to the footer at the end of the
+# partition, and this device's LK hangs (no USB, no reboot) on a boot_a
+# whose footer is missing or stale, even unlocked.  Add the same unsigned
+# hash footer UT's make-bootimage.sh does (orange state accepts it).
+"$AVBTOOL" add_hash_footer --image "$OUTPUT" --partition_name boot \
+    --partition_size "$BOOT_PART_SIZE"
 
 echo
 echo "Built $OUTPUT"

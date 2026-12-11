@@ -40,6 +40,7 @@ clean tree — a failure is a real error (the build aborts).
 | Patch | Patches | Why |
 |---|---|---|
 | `ohos-adaptation.patch` | `drivers/`, `include/`, `kernel/fork.c`, … | OHOS kernel drivers: hilog, accesstokenid, blackbox, hievent, binder token-id, … — the X23 patch with its `drivers/Kconfig` and `drivers/Makefile` hunks regenerated for this tree |
+| `ohos-binder-secctx.patch` | `drivers/android/binder.c` | restores `node->txn_security_ctx` (Volla's tree hard-codes 0): without the caller's SELinux context samgr denies every SA call and init restarts the system after ~55 s |
 | `hdf.patch` (+ `hdf_patch.sh`) | HDF driver framework | applied via the helper script — it also symlinks/copies the in-tree HDF repos |
 | `hmdfs.patch`, `sharefs.patch` | `fs/` | the OHOS hmdfs and sharefs filesystems (same as the X23) |
 | `hyperhold.patch` (+ `hyperhold_patch.sh`) | `mm/`, `drivers/block/zram/` | HYPERHOLD, applied via the helper script (same as the X23) |

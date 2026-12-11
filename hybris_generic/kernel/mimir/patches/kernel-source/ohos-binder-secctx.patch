@@ -1,0 +1,21 @@
+binder: restore the transaction security context
+
+The Volla MediaTek Halium kernels (mimir, x23) hard-code
+node->txn_security_ctx = 0, so no binder transaction carries the
+caller's SELinux context.  OHOS samgr checks every SA add/get/load
+against the caller's context; with an empty one it denies all of them
+("selinux permission denied ... callSid:"), even with the kernel
+permissive, and the boot loops (sdc init_main_user times out, init
+restarts the system after about a minute).  Restore upstream behaviour.
+
+--- a/drivers/android/binder.c	2026-12-11 17:03:38.532396870 +0000
++++ b/drivers/android/binder.c	2026-12-11 17:03:38.540397007 +0000
+@@ -910,7 +910,7 @@
+ 	node->min_priority = to_kernel_prio(node->sched_policy, priority);
+ 	node->accept_fds = !!(flags & FLAT_BINDER_FLAG_ACCEPTS_FDS);
+ 	node->inherit_rt = !!(flags & FLAT_BINDER_FLAG_INHERIT_RT);
+-	node->txn_security_ctx = 0; /*!!(flags & FLAT_BINDER_FLAG_TXN_SECURITY_CTX);*/
++	node->txn_security_ctx = !!(flags & FLAT_BINDER_FLAG_TXN_SECURITY_CTX);
+ 	spin_lock_init(&node->lock);
+ 	INIT_LIST_HEAD(&node->work.entry);
+ 	INIT_LIST_HEAD(&node->async_todo);
