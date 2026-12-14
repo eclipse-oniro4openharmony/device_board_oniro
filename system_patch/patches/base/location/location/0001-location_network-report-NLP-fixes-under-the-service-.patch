@@ -1,0 +1,61 @@
+From 701b3684686e3bb9479fb45236c7fd44d8da887c Mon Sep 17 00:00:00 2001
+From: Francesco Pham <francesco.pham1@h-partners.com>
+Date: Mon, 14 Dec 2026 11:26:41 +0000
+Subject: [PATCH] location_network: report NLP fixes under the service's own
+ identity
+
+NetworkCallbackHost forwards a network location to the locator SA in the
+same process while its binder thread still serves the NLP provider's
+transaction. LocatorAbility::ReportLocation accepts only its own uid and
+pid, so it saw the provider app as the caller and refused every fix
+("check system permission failed"). Reset the calling identity around
+the reports.
+
+Change-Id: I52d7a29b817939a3883bdb283480d3ac7191520f
+Signed-off-by: Francesco Pham <francesco.pham1@h-partners.com>
+---
+ .../network/source/network_callback_host.cpp          | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/services/location_network/network/source/network_callback_host.cpp b/services/location_network/network/source/network_callback_host.cpp
+index 61ce2b4..901e513 100644
+--- a/services/location_network/network/source/network_callback_host.cpp
++++ b/services/location_network/network/source/network_callback_host.cpp
+@@ -22,6 +22,7 @@
+ 
+ #include "location_log_event_ids.h"
+ #include "common_hisysevent.h"
++#include "ipc_skeleton.h"
+ #include <sys/time.h>
+ 
+ namespace OHOS {
+@@ -34,6 +35,12 @@ int NetworkCallbackHost::OnRemoteRequest(
+         LBSLOGE(NETWORK, "invalid token.");
+         return -1;
+     }
++    /* The reports below are forwarded to the locator SA, which lives in this
++     * process and accepts ReportLocation only from itself. This thread is
++     * still serving the NLP provider's transaction, so drop the provider's
++     * identity first, or the locator sees the provider app as the caller
++     * and refuses every network location. */
++    std::string callingIdentity = IPCSkeleton::ResetCallingIdentity();
+     switch (code) {
+         case RECEIVE_LOCATION_INFO_EVENT_V9: {
+             std::unique_ptr<Location> location = Location::UnmarshallingMakeUnique(data);
+@@ -55,10 +62,12 @@ int NetworkCallbackHost::OnRemoteRequest(
+             break;
+         }
+         default: {
++            IPCSkeleton::SetCallingIdentity(callingIdentity);
+             IPCObjectStub::OnRemoteRequest(code, data, reply, option);
+-            break;
++            return 0;
+         }
+     }
++    IPCSkeleton::SetCallingIdentity(callingIdentity);
+     return 0;
+ }
+ 
+-- 
+2.50.1
+
