@@ -1,0 +1,42 @@
+From 00dfe7d00a09cfccd97fb657444af842a8441581 Mon Sep 17 00:00:00 2001
+From: Francesco Pham <francesco.pham1@h-partners.com>
+Date: Mon, 14 Dec 2026 21:26:35 +0000
+Subject: [PATCH] netconnmanager: do not spin in DecreaseNetActivates on a dead
+ entry
+
+DecreaseNetActivates() walks the caller's NetActivate list with a manual
+iterator, but skips an entry that is null or has no callback with a bare
+`continue`, so the iterator never advances. The first such entry turns the
+loop into an endless spin on the NET_CONN_MANAGE event thread while it
+holds uidActivateMutex_.
+
+Every NetConnService call is a PostSyncTask on that thread, so netmanager
+stops answering anyone: the WiFi SA (1120) blocks in OnStart on
+RegisterNetConnCallback and never publishes, the WiFi toggle fails and
+wlan0 stays down, and tethering requests hang. Seen on a phone after a
+hotspot / USB sharing toggle (the tether state machine unregisters its
+default-network callback); netmanager had burnt four hours of CPU.
+
+Advance past the dead entry.
+
+Change-Id: I4e361212e4748b47a9df6f298e9730cfddf9d38c
+Signed-off-by: Francesco Pham <francesco.pham1@h-partners.com>
+---
+ services/netconnmanager/src/net_conn_service.cpp | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/services/netconnmanager/src/net_conn_service.cpp b/services/netconnmanager/src/net_conn_service.cpp
+index 874ff71fd..9196455d1 100644
+--- a/services/netconnmanager/src/net_conn_service.cpp
++++ b/services/netconnmanager/src/net_conn_service.cpp
+@@ -983,6 +983,7 @@ void NetConnService::DecreaseNetActivates(const uint32_t callingUid, const sptr<
+         std::vector<std::shared_ptr<NetActivate>> &activates = it->second;
+         for (auto iter = activates.begin(); iter != activates.end();) {
+             if (*iter == nullptr || (*iter)->GetNetCallback() == nullptr) {
++                ++iter;
+                 continue;
+             }
+             if ((*iter)->GetNetCallback()->AsObject().GetRefPtr() == callback->AsObject().GetRefPtr()) {
+-- 
+2.50.1
+
