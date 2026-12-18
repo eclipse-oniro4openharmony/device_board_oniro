@@ -51,6 +51,9 @@ Options:
                          macOS, else gtk if QEMU has it, else sdl). The gtk and
                          cocoa windows have Machine > Power Down, which is the
                          phone's power button.
+      --gpu              Render on the host's GPU (virgl) instead of in
+                         software. Needs a QEMU with virtio-gpu-gl-pci and
+                         working host OpenGL; not for the cocoa window.
       --audio DRIVER     Host audio backend for the guest's sound card, as a
                          QEMU -audiodev driver with optional suboptions, e.g.
                          pa, pipewire, alsa, coreaudio, dsound, sdl,
@@ -98,6 +101,7 @@ headless=false
 vnc_display="$DEFAULT_VNC_DISPLAY"
 serial_port="$DEFAULT_SERIAL_PORT"
 ui=""
+gpu=false
 audio="auto"
 qemu_bin="${QEMU_BIN:-}"
 accel="${QEMU_ACCEL:-auto}"
@@ -118,6 +122,7 @@ while [[ $# -gt 0 ]]; do
     --headless)       headless=true; shift ;;
     --vnc-display)    vnc_display="${2:?missing VNC display number}"; vnc_set=true; shift 2 ;;
     --serial-port)    serial_port="${2:?missing serial port}"; serial_set=true; shift 2 ;;
+    --gpu)            gpu=true; shift ;;
     --display)        ui="${2:?missing display backend}"; shift 2 ;;
     --audio)          audio="${2:?missing audio driver}"; shift 2 ;;
     --wifi)           wifi=true; shift ;;
@@ -536,14 +541,27 @@ fi
 # ---- Build display and serial arguments -------------------------
 display_args=()
 serial_args=()
+gpu_device="virtio-gpu-pci"
+gpu_gl="off"
+if [[ "$gpu" == true ]]; then
+  "$qemu_bin" -device help 2>/dev/null | grep '"virtio-gpu-gl-pci"' >/dev/null ||
+    error "--gpu: $qemu_bin has no virtio-gpu-gl-pci device (QEMU 6.1+ built with virglrenderer; on Debian/Ubuntu also install qemu-system-modules-opengl)"
+  gpu_device="virtio-gpu-gl-pci"
+  gpu_gl="on"
+fi
 if [[ "$headless" == true ]]; then
   vnc_tcp_port=$((5900 + vnc_display))
   display_args=(
     -nographic
     -vga none
-    -device "virtio-gpu-pci,xres=${res_w},yres=${res_h},max_outputs=1,addr=08.0"
-    -display "vnc=0.0.0.0:${vnc_display}"
+    -device "${gpu_device},xres=${res_w},yres=${res_h},max_outputs=1,addr=08.0"
   )
+  if [[ "$gpu" == true ]]; then
+    # VNC has no GL of its own: egl-headless renders and copies the frames to it.
+    display_args+=(-display egl-headless -vnc "0.0.0.0:${vnc_display}")
+  else
+    display_args+=(-display "vnc=0.0.0.0:${vnc_display}")
+  fi
   serial_args=(-serial "telnet:0.0.0.0:${serial_port},server,nowait")
 else
   # Prefer a window with a menu: Machine > Power Down sends an ACPI power button
@@ -568,9 +586,10 @@ else
   # 640x480 and the guest never gets a picture on screen. Size the window to
   # the guest instead.
   case "$ui" in
-    gtk)       ui_opts="$ui,gl=off,zoom-to-fit=off" ;;
-    sdl)       ui_opts="$ui,gl=off" ;;
-    cocoa)     ui_opts="$ui" ;;
+    gtk)       ui_opts="$ui,gl=${gpu_gl},zoom-to-fit=off" ;;
+    sdl)       ui_opts="$ui,gl=${gpu_gl}" ;;
+    cocoa)     [[ "$gpu" == false ]] || error "--gpu does not work with the cocoa window"
+               ui_opts="$ui" ;;
     *)         error "Unknown display backend: $ui (use gtk, cocoa or sdl)" ;;
   esac
   # With an absolute pointer (virtio-tablet) the window hides the host pointer
@@ -585,7 +604,7 @@ else
   display_args=(
     -nographic
     -vga none
-    -device "virtio-gpu-pci,xres=${res_w},yres=${res_h},max_outputs=1,addr=08.0"
+    -device "${gpu_device},xres=${res_w},yres=${res_h},max_outputs=1,addr=08.0"
     "${ui_args[@]}"
   )
 fi
@@ -631,6 +650,7 @@ info "Guest           : $guest_arch"
 info "CPUs: $smp | RAM: $mem | Resolution: ${res_w}x${res_h}"
 info "Acceleration    : ${accel_args[*]:-none} ${cpu_args[*]:-}"
 info "Audio           : ${audio}"
+info "Rendering       : $([[ "$gpu" == true ]] && echo "host GPU (virgl)" || echo software)"
 [[ -n "$instance" ]] && info "Instance        : $instance ($image_dir/$disk_dir)"
 [[ "$wifi" == true ]] && info "Network         : WiFi (VirtWifi); ethernet for hdc only"
 [[ -n "$shared_dir" ]] && info "Shared dir      : $shared_dir -> /mnt/host"

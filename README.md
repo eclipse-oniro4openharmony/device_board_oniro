@@ -173,6 +173,13 @@ automatically when no display is available (e.g. over SSH). Useful flags:
 `-s N` (vCPUs), `-m SIZE` (RAM), `-r WxH` (resolution). Run
 `./run.sh --help` for the full list.
 
+`--gpu` renders on the host's GPU (virgl) instead of in software. It needs a
+QEMU built with virglrenderer (6.1 or later, `virtio-gpu-gl-pci` in
+`qemu-system-x86_64 -device help`; on Debian/Ubuntu install
+`qemu-system-modules-opengl`) and an image with virgl support in the buffer
+allocator: with v7.0.5 or older the window stays black. It does not work with
+the cocoa window.
+
 On an **Apple Silicon Mac**, install QEMU (`brew install qemu`) and run
 `emulator_arm64`'s `./run.sh`: it runs under HVF at native speed. The
 `x86_64` emulator also starts there, but under TCG.
