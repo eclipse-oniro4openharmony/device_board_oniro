@@ -586,7 +586,10 @@ else
   # 640x480 and the guest never gets a picture on screen. Size the window to
   # the guest instead.
   case "$ui" in
-    gtk)       ui_opts="$ui,gl=${gpu_gl},zoom-to-fit=off" ;;
+    gtk)       # With desktop OpenGL (gl=on) the GTK window stays black on the
+               # NVIDIA driver; OpenGL ES works there and on Mesa.
+               [[ "$gpu" == false ]] || gpu_gl="es"
+               ui_opts="$ui,gl=${gpu_gl},zoom-to-fit=off" ;;
     sdl)       ui_opts="$ui,gl=${gpu_gl}" ;;
     cocoa)     [[ "$gpu" == false ]] || error "--gpu does not work with the cocoa window"
                ui_opts="$ui" ;;
