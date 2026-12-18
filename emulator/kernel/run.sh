@@ -51,9 +51,9 @@ Options:
                          macOS, else gtk if QEMU has it, else sdl). The gtk and
                          cocoa windows have Machine > Power Down, which is the
                          phone's power button.
-      --gpu              Render on the host's GPU (virgl) instead of in
-                         software. Needs a QEMU with virtio-gpu-gl-pci and
-                         working host OpenGL; not for the cocoa window.
+      --gpu MODE         Render on the host's GPU (virgl): auto, on or off
+                         (default: auto, i.e. the GPU if this host and QEMU
+                         can, else software; on fails instead)
       --audio DRIVER     Host audio backend for the guest's sound card, as a
                          QEMU -audiodev driver with optional suboptions, e.g.
                          pa, pipewire, alsa, coreaudio, dsound, sdl,
@@ -101,7 +101,7 @@ headless=false
 vnc_display="$DEFAULT_VNC_DISPLAY"
 serial_port="$DEFAULT_SERIAL_PORT"
 ui=""
-gpu=false
+gpu_mode="${ONIRO_GPU:-auto}"
 audio="auto"
 qemu_bin="${QEMU_BIN:-}"
 accel="${QEMU_ACCEL:-auto}"
@@ -122,7 +122,7 @@ while [[ $# -gt 0 ]]; do
     --headless)       headless=true; shift ;;
     --vnc-display)    vnc_display="${2:?missing VNC display number}"; vnc_set=true; shift 2 ;;
     --serial-port)    serial_port="${2:?missing serial port}"; serial_set=true; shift 2 ;;
-    --gpu)            gpu=true; shift ;;
+    --gpu)            gpu_mode="${2:?missing GPU mode}"; shift 2 ;;
     --display)        ui="${2:?missing display backend}"; shift 2 ;;
     --audio)          audio="${2:?missing audio driver}"; shift 2 ;;
     --wifi)           wifi=true; shift ;;
@@ -541,29 +541,7 @@ fi
 # ---- Build display and serial arguments -------------------------
 display_args=()
 serial_args=()
-gpu_device="virtio-gpu-pci"
-gpu_gl="off"
-if [[ "$gpu" == true ]]; then
-  "$qemu_bin" -device help 2>/dev/null | grep '"virtio-gpu-gl-pci"' >/dev/null ||
-    error "--gpu: $qemu_bin has no virtio-gpu-gl-pci device (QEMU 6.1+ built with virglrenderer; on Debian/Ubuntu also install qemu-system-modules-opengl)"
-  gpu_device="virtio-gpu-gl-pci"
-  gpu_gl="on"
-fi
-if [[ "$headless" == true ]]; then
-  vnc_tcp_port=$((5900 + vnc_display))
-  display_args=(
-    -nographic
-    -vga none
-    -device "${gpu_device},xres=${res_w},yres=${res_h},max_outputs=1,addr=08.0"
-  )
-  if [[ "$gpu" == true ]]; then
-    # VNC has no GL of its own: egl-headless renders and copies the frames to it.
-    display_args+=(-display egl-headless -vnc "0.0.0.0:${vnc_display}")
-  else
-    display_args+=(-display "vnc=0.0.0.0:${vnc_display}")
-  fi
-  serial_args=(-serial "telnet:0.0.0.0:${serial_port},server,nowait")
-else
+if [[ "$headless" == false ]]; then
   # Prefer a window with a menu: Machine > Power Down sends an ACPI power button
   # press (x86_64) or presses the virt machine's GPIO power key (arm64), which
   # the guest takes as the phone's power key. QEMU 6 and later list
@@ -581,18 +559,100 @@ else
       ui=sdl
     fi
   fi
+fi
+
+# virgl runs the guest's OpenGL on the host's GPU. The QEMU display has to
+# bring its own GL context, and which kind works differs per UI.
+case "$ui" in
+  gtk)   # With desktop OpenGL the GTK window stays black on Linux with the
+         # NVIDIA driver; OpenGL ES works there and on Mesa.
+         if [[ "$host_os" == Linux ]]; then gpu_gl=es; else gpu_gl=on; fi ;;
+  cocoa) gpu_gl=es ;;   # only in QEMU builds with the virgl patches for macOS
+  *)     gpu_gl=on ;;
+esac
+
+# --gpu auto: say why the host cannot render for the guest, or nothing if it can.
+gpu_unavailable() {
+  local driver node found="" probe_display="$ui,gl=$gpu_gl" machine=q35 out limit=()
+  if [[ "$host_os" == Linux ]]; then
+    # virgl also runs on a software OpenGL, but then rendering in the guest
+    # directly is the shorter way.
+    for node in /sys/class/drm/renderD*; do
+      driver="$(basename "$(readlink -f "$node/device/driver" 2>/dev/null)" 2>/dev/null || true)"
+      case "$driver" in
+        nvidia|i915|xe|amdgpu|radeon) found="$driver" ;;
+      esac
+    done
+    if [[ -z "$found" ]]; then
+      echo "no supported GPU driver found"
+      return
+    fi
+    if [[ "$headless" == false && -n "${SSH_CONNECTION:-}" ]]; then
+      echo "the window is forwarded over SSH"
+      return
+    fi
+    probe_display=egl-headless   # same GPU, but opens no window
+  elif [[ "$headless" == true ]]; then
+    probe_display=egl-headless
+  fi
+  # Let QEMU set up OpenGL and the device, and quit before it runs anything.
+  [[ "$guest_arch" == arm64 ]] && machine=virt
+  [[ "$host_os" == Linux ]] && limit=(timeout 10)
+  if ! out=$(echo quit | ${limit[@]+"${limit[@]}"} "$qemu_bin" -machine "$machine" -accel tcg -m 64 \
+      -nodefaults -S -display "$probe_display" -device virtio-gpu-gl-pci -monitor stdio 2>&1); then
+    out="$(grep -m1 '^qemu-system[^ ]*: ' <<<"$out" | sed 's/^qemu-system[^ ]*: //' || true)"
+    echo "${out:-QEMU could not start with OpenGL}"
+  fi
+}
+
+gpu=false
+gpu_note=""
+case "$gpu_mode" in
+  off) ;;
+  auto|on)
+    if ! "$qemu_bin" -device help 2>/dev/null | grep '"virtio-gpu-gl-pci"' >/dev/null; then
+      gpu_note="this QEMU has no virtio-gpu-gl-pci"
+    elif [[ "$gpu_mode" == auto ]]; then
+      gpu_note="$(gpu_unavailable)"
+    fi
+    if [[ -z "$gpu_note" ]]; then
+      gpu=true
+    elif [[ "$gpu_mode" == on ]]; then
+      error "--gpu on: $gpu_note (it needs QEMU 6.1+ built with virglrenderer; on Debian/Ubuntu also qemu-system-modules-opengl)"
+    fi ;;
+  *) error "Unknown GPU mode: $gpu_mode (use auto, on or off)" ;;
+esac
+if [[ "$gpu" == true ]]; then
+  gpu_device="virtio-gpu-gl-pci"
+else
+  gpu_device="virtio-gpu-pci"
+  gpu_gl=off
+fi
+
+if [[ "$headless" == true ]]; then
+  vnc_tcp_port=$((5900 + vnc_display))
+  display_args=(
+    -nographic
+    -vga none
+    -device "${gpu_device},xres=${res_w},yres=${res_h},max_outputs=1,addr=08.0"
+  )
+  if [[ "$gpu" == true ]]; then
+    # VNC has no GL of its own: egl-headless renders and copies the frames to it.
+    display_args+=(-display egl-headless -vnc "0.0.0.0:${vnc_display}")
+  else
+    display_args+=(-display "vnc=0.0.0.0:${vnc_display}")
+  fi
+  serial_args=(-serial "telnet:0.0.0.0:${serial_port},server,nowait")
+else
   # GTK zooms to fit by default with virtio-gpu and then sends the window size
   # to the guest as its display mode, replacing xres/yres: the window opens at
   # 640x480 and the guest never gets a picture on screen. Size the window to
   # the guest instead.
   case "$ui" in
-    gtk)       # With desktop OpenGL (gl=on) the GTK window stays black on the
-               # NVIDIA driver; OpenGL ES works there and on Mesa.
-               [[ "$gpu" == false ]] || gpu_gl="es"
-               ui_opts="$ui,gl=${gpu_gl},zoom-to-fit=off" ;;
+    gtk)       ui_opts="$ui,gl=${gpu_gl},zoom-to-fit=off" ;;
     sdl)       ui_opts="$ui,gl=${gpu_gl}" ;;
-    cocoa)     [[ "$gpu" == false ]] || error "--gpu does not work with the cocoa window"
-               ui_opts="$ui" ;;
+    cocoa)     ui_opts="$ui"
+               [[ "$gpu" == false ]] || ui_opts+=",gl=${gpu_gl}" ;;
     *)         error "Unknown display backend: $ui (use gtk, cocoa or sdl)" ;;
   esac
   # With an absolute pointer (virtio-tablet) the window hides the host pointer
@@ -653,7 +713,7 @@ info "Guest           : $guest_arch"
 info "CPUs: $smp | RAM: $mem | Resolution: ${res_w}x${res_h}"
 info "Acceleration    : ${accel_args[*]:-none} ${cpu_args[*]:-}"
 info "Audio           : ${audio}"
-info "Rendering       : $([[ "$gpu" == true ]] && echo "host GPU (virgl)" || echo software)"
+info "Rendering       : $([[ "$gpu" == true ]] && echo "host GPU (virgl)" || echo "software${gpu_note:+ ($gpu_note)}")"
 [[ -n "$instance" ]] && info "Instance        : $instance ($image_dir/$disk_dir)"
 [[ "$wifi" == true ]] && info "Network         : WiFi (VirtWifi); ethernet for hdc only"
 [[ -n "$shared_dir" ]] && info "Shared dir      : $shared_dir -> /mnt/host"
