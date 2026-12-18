@@ -573,20 +573,8 @@ esac
 
 # --gpu auto: say why the host cannot render for the guest, or nothing if it can.
 gpu_unavailable() {
-  local driver node found="" probe_display="$ui,gl=$gpu_gl" machine=q35 out limit=()
+  local probe_display="$ui,gl=$gpu_gl" machine=q35 out limit=()
   if [[ "$host_os" == Linux ]]; then
-    # virgl also runs on a software OpenGL, but then rendering in the guest
-    # directly is the shorter way.
-    for node in /sys/class/drm/renderD*; do
-      driver="$(basename "$(readlink -f "$node/device/driver" 2>/dev/null)" 2>/dev/null || true)"
-      case "$driver" in
-        nvidia|i915|xe|amdgpu|radeon) found="$driver" ;;
-      esac
-    done
-    if [[ -z "$found" ]]; then
-      echo "no supported GPU driver found"
-      return
-    fi
     if [[ "$headless" == false && -n "${SSH_CONNECTION:-}" ]]; then
       echo "the window is forwarded over SSH"
       return

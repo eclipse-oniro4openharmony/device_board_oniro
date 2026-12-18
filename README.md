@@ -176,8 +176,8 @@ automatically when no display is available (e.g. over SSH). Useful flags:
 The guest renders on the host's GPU (virgl) when it can, and in software
 otherwise; `run.sh` prints which one it picked and why. The GPU needs a QEMU
 built with virglrenderer (`virtio-gpu-gl-pci` in `qemu-system-x86_64 -device
-help`; on Debian/Ubuntu install `qemu-system-modules-opengl`) and, on Linux, an
-NVIDIA, Intel or AMD driver. Homebrew's QEMU has no virglrenderer, so macOS
+help`; on Debian/Ubuntu install `qemu-system-modules-opengl`) and a working
+OpenGL driver. Homebrew's QEMU has no virglrenderer, so macOS
 renders in software. `--gpu off` (or `ONIRO_GPU=off`) forces software
 rendering, `--gpu on` fails instead of falling back.
 
