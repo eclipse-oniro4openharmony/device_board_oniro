@@ -1,0 +1,65 @@
+From 69c8c802335402c8a6b25537dae1fb4a0dcc1cc5 Mon Sep 17 00:00:00 2001
+From: Francesco Pham <francesco.pham1@h-partners.com>
+Date: Fri, 18 Dec 2026 18:20:27 +0000
+Subject: [PATCH] opengl_wrapper: advertise context robustness only if the
+ driver has it
+
+eglQueryString(EGL_EXTENSIONS) returned a fixed list that includes
+EGL_EXT_create_context_robustness. Mesa's virgl driver does not support it
+and refuses its attributes with EGL_BAD_ATTRIBUTE. ArkWeb trusts the list and
+asks for robust contexts, so every context failed and web pages stayed blank
+in the emulator with GPU rendering. Ask the driver and drop the extension if
+it is missing there.
+
+Change-Id: I342dc636d6d6fd2c802a389bc8f20113a62c7928
+Signed-off-by: Francesco Pham <francesco.pham1@h-partners.com>
+---
+ .../src/EGL/egl_wrapper_display.cpp           | 25 +++++++++++++++++++
+ 1 file changed, 25 insertions(+)
+
+diff --git a/frameworks/opengl_wrapper/src/EGL/egl_wrapper_display.cpp b/frameworks/opengl_wrapper/src/EGL/egl_wrapper_display.cpp
+index 33486e96eb..89d6547072 100644
+--- a/frameworks/opengl_wrapper/src/EGL/egl_wrapper_display.cpp
++++ b/frameworks/opengl_wrapper/src/EGL/egl_wrapper_display.cpp
+@@ -122,6 +122,23 @@ EglWrapperDisplay::~EglWrapperDisplay()
+     WLOGD("");
+ }
+ 
++static constexpr const char *ROBUSTNESS_EXTENSION = "EGL_EXT_create_context_robustness ";
++
++// Whether the driver itself lists the extension (name ends with a space).
++// True if the driver cannot be asked, to keep what the wrapper advertises.
++static bool IsDriverExtensionSupported(EGLDisplay disp, const std::string &name)
++{
++    EglWrapperDispatchTablePtr table = &gWrapperHook;
++    if (!table->isLoad || !table->egl.eglQueryString) {
++        return true;
++    }
++    const char *extensions = table->egl.eglQueryString(disp, EGL_EXTENSIONS);
++    if (extensions == nullptr) {
++        return true;
++    }
++    return (" " + std::string(extensions) + " ").find(" " + name) != std::string::npos;
++}
++
+ void EglWrapperDisplay::UpdateQueryValue(EGLint *major, EGLint *minor)
+ {
+     if (minor != nullptr && major != nullptr) {
+@@ -147,6 +164,14 @@ void EglWrapperDisplay::UpdateQueryValue(EGLint *major, EGLint *minor)
+     if (hasColorSpaceSupport_ && hasWideColorAndHdrSupport_) {
+         extensionValue_ = extensionValue_ + std::string(WIDE_COLOR_AND_HDR_EXTENSIONS);
+     }
++    // The driver creates the contexts: it refuses the robustness attributes if
++    // it lacks the extension, as Mesa's virgl does.
++    if (!IsDriverExtensionSupported(disp_, ROBUSTNESS_EXTENSION)) {
++        auto pos = extensionValue_.find(ROBUSTNESS_EXTENSION);
++        if (pos != std::string::npos) {
++            extensionValue_.erase(pos, strlen(ROBUSTNESS_EXTENSION));
++        }
++    }
+ }
+ 
+ EGLBoolean EglWrapperDisplay::Init(EGLint *major, EGLint *minor)
+-- 
+2.50.1
+
