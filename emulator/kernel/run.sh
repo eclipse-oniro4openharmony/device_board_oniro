@@ -571,25 +571,32 @@ case "$ui" in
   *)     gpu_gl=on ;;
 esac
 
-# --gpu auto: say why the host cannot render for the guest, or nothing if it can.
-gpu_unavailable() {
-  local probe_display="$ui,gl=$gpu_gl" machine=q35 out limit=()
-  if [[ "$host_os" == Linux ]]; then
-    if [[ "$headless" == false && -n "${SSH_CONNECTION:-}" ]]; then
-      echo "the window is forwarded over SSH"
-      return
-    fi
-    probe_display=egl-headless   # same GPU, but opens no window
-  elif [[ "$headless" == true ]]; then
-    probe_display=egl-headless
-  fi
-  # Let QEMU set up OpenGL and the device, and quit before it runs anything.
+# Let QEMU set up OpenGL and the device on display $1, and quit before it runs
+# anything. Print the error if that fails.
+try_gpu() {
+  local machine=q35 out limit=()
   [[ "$guest_arch" == arm64 ]] && machine=virt
   [[ "$host_os" == Linux ]] && limit=(timeout 10)
   if ! out=$(echo quit | ${limit[@]+"${limit[@]}"} "$qemu_bin" -machine "$machine" -accel tcg -m 64 \
-      -nodefaults -S -display "$probe_display" -device virtio-gpu-gl-pci -monitor stdio 2>&1); then
+      -nodefaults -S -display "$1" -device virtio-gpu-gl-pci -monitor stdio 2>&1); then
     out="$(grep -m1 '^qemu-system[^ ]*: ' <<<"$out" | sed 's/^qemu-system[^ ]*: //' || true)"
     echo "${out:-QEMU could not start with OpenGL}"
+    return 1
+  fi
+}
+
+# --gpu auto: say why the host cannot render for the guest, or nothing if it can.
+gpu_unavailable() {
+  if [[ "$headless" == true ]]; then
+    try_gpu egl-headless || true
+  elif [[ "$host_os" == Linux && -n "${SSH_CONNECTION:-}" ]]; then
+    echo "the window is forwarded over SSH"
+  elif [[ "$host_os" == Linux ]] && try_gpu egl-headless >/dev/null; then
+    :   # opened no window
+  else
+    # Without a GPU device (a VM, say) only a window gets OpenGL, in software.
+    # That takes less CPU than software rendering in the guest.
+    try_gpu "$ui,gl=$gpu_gl" || true
   fi
 }
 
@@ -701,7 +708,7 @@ info "Guest           : $guest_arch"
 info "CPUs: $smp | RAM: $mem | Resolution: ${res_w}x${res_h}"
 info "Acceleration    : ${accel_args[*]:-none} ${cpu_args[*]:-}"
 info "Audio           : ${audio}"
-info "Rendering       : $([[ "$gpu" == true ]] && echo "host GPU (virgl)" || echo "software${gpu_note:+ ($gpu_note)}")"
+info "Rendering       : $([[ "$gpu" == true ]] && echo "host OpenGL (virgl)" || echo "software${gpu_note:+ ($gpu_note)}")"
 [[ -n "$instance" ]] && info "Instance        : $instance ($image_dir/$disk_dir)"
 [[ "$wifi" == true ]] && info "Network         : WiFi (VirtWifi); ethernet for hdc only"
 [[ -n "$shared_dir" ]] && info "Shared dir      : $shared_dir -> /mnt/host"
