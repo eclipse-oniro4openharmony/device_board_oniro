@@ -1,0 +1,42 @@
+From 6b05db2c2ec394e0f1e166bb597881c65dcf3918 Mon Sep 17 00:00:00 2001
+From: Francesco Pham <francesco.pham1@h-partners.com>
+Date: Mon, 21 Dec 2026 13:18:04 +0000
+Subject: [PATCH 7/7] oniro: let vendor/oniro replace the SceneBoard haps
+
+With oniro_install_custom_haps, vendor/oniro builds com.ohos.sceneboard from
+its public source with Oniro fixes. All four haps of app/SceneBoard are
+dropped together: bms installs a bundle dir as one unit and rejects mixed
+apiReleaseType.
+
+Change-Id: I0b89734ed40c500513a5cfd7caaded8d3a1b5539
+Signed-off-by: Francesco Pham <francesco.pham1@h-partners.com>
+---
+ BUILD.gn | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/BUILD.gn b/BUILD.gn
+index 2eac3e4..5dc4936 100755
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -571,5 +571,18 @@ group("hap") {
+     if (oniro_install_custom_haps) {
+       deps -= [ "//applications/standard/hap:settings_hap" ]
+     }
++
++    # And com.ohos.sceneboard (launcher, system UI, lock screen): vendor/oniro
++    # builds it from its public source with Oniro fixes, signed with the stock
++    # certificate chain and profile. All four haps of app/SceneBoard go
++    # together, because bms rejects a bundle dir with mixed apiReleaseType.
++    if (oniro_install_custom_haps) {
++      deps -= [
++        "//applications/standard/hap:sceneboard_hap",
++        "//applications/standard/hap:sceneboard_notificationManagement_hap",
++        "//applications/standard/hap:themecomponent_hap",
++        "//applications/standard/hap:themeservice_hap",
++      ]
++    }
+   }
+ }
+-- 
+2.50.1
+
