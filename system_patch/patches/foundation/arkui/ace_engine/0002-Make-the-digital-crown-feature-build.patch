@@ -1,0 +1,166 @@
+From ba9c3affaf41d6b0316221e49c9e4ca2d820f5da Mon Sep 17 00:00:00 2001
+From: Francesco Pham <francesco.pham1@h-partners.com>
+Date: Tue, 22 Dec 2026 12:34:16 +0000
+Subject: [PATCH 2/2] Make the digital crown feature build
+
+ace_engine_feature_enable_digital_crown=true does not compile in this release:
+the slider's bridge redeclares a variable, contains a line of ArkTS and mixes
+up int and CrownSensitivity, SetOnDigitalCrownImpl uses the types of an older
+interface, and the split component libraries need symbols that libace does not
+export. The watch emulator sets the feature; without it nothing changes.
+
+Change-Id: Ifdab4e180888893f6507f0b47c06347af56b4496
+Signed-off-by: Francesco Pham <francesco.pham1@h-partners.com>
+---
+ build/libace.map                                     | 11 +++++++++++
+ frameworks/base/utils/time_util.h                    |  2 +-
+ .../slider/bridge/arkts_native_slider_bridge.cpp     |  5 +----
+ .../slider/bridge/slider_dynamic_modifier.cpp        |  4 ++--
+ .../pattern/time_picker/timepicker_column_pattern.h  |  2 +-
+ .../native/implementation/common_method_modifier.cpp | 12 +++---------
+ 6 files changed, 19 insertions(+), 17 deletions(-)
+
+diff --git a/build/libace.map b/build/libace.map
+index 2e1c1909efe..63453ac07c1 100644
+--- a/build/libace.map
++++ b/build/libace.map
+@@ -684,6 +684,7 @@
+       "OHOS::Ace::GestureRecognizer::DelFromReferee(unsigned long, OHOS::Ace::RefPtr<OHOS::Ace::GestureRecognizer> const&)";
+       "OHOS::Ace::GestureRecognizer::HandleEvent(OHOS::Ace::AxisEvent const&)";
+       "OHOS::Ace::GestureRecognizer::HandleEvent(OHOS::Ace::TouchEvent const&)";
++      "OHOS::Ace::GetCurrentTimestamp()";
+       "OHOS::Ace::GetCurrentTimestampMicroSecond()";
+       "OHOS::Ace::GetProgressColorSpace(OHOS::Ace::Color const&)";
+       "OHOS::Ace::GetMicroTickCount()";
+@@ -1935,6 +1936,14 @@
+       "OHOS::Ace::NG::Pattern::UnRegisterResource(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&)";
+       "OHOS::Ace::NG::Pattern::OnInjectionEvent(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&)";
+       "OHOS::Ace::NG::PickerAudioHapticFactory::GetInstance(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&, std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&)";
++      "OHOS::Ace::NG::PickerColumnPattern::GetDigitalCrownSensitivity()";
++      "OHOS::Ace::NG::PickerColumnPattern::GetSelectedColumnId()";
++      "OHOS::Ace::NG::PickerColumnPattern::HandleCrownBeginEvent(OHOS::Ace::CrownEvent const&)";
++      "OHOS::Ace::NG::PickerColumnPattern::HandleCrownEndEvent(OHOS::Ace::CrownEvent const&)";
++      "OHOS::Ace::NG::PickerColumnPattern::HandleCrownMoveEvent(OHOS::Ace::CrownEvent const&)";
++      "OHOS::Ace::NG::PickerColumnPattern::IsCrownEventEnded()";
++      "OHOS::Ace::NG::PickerColumnPattern::OnCrownEvent(OHOS::Ace::CrownEvent const&)";
++      "OHOS::Ace::NG::PickerColumnPattern::SetDigitalCrownSensitivity(int)";
+       "OHOS::Ace::NG::PickerColumnPattern::AddAnimationTextProperties(unsigned int, OHOS::Ace::RefPtr<OHOS::Ace::NG::TextLayoutProperty> const&)";
+       "OHOS::Ace::NG::PickerColumnPattern::AddHotZoneRectToText()";
+       "OHOS::Ace::NG::PickerColumnPattern::CalcAlgorithmOffset(OHOS::Ace::NG::PickerScrollDirection, double)";
+@@ -2108,6 +2117,7 @@
+       "OHOS::Ace::NG::ScrollablePaintMethod::UpdateFadingGradient(OHOS::Ace::RefPtr<OHOS::Ace::NG::RenderContext> const&)";
+       "OHOS::Ace::NG::ScrollablePaintProperty::GetBarColor() const";
+       "OHOS::Ace::NG::ScrollablePaintProperty::GetBarWidth() const";
++      "OHOS::Ace::NG::ScrollablePattern::SetDigitalCrownEvent()";
+       "OHOS::Ace::NG::ScrollablePattern::~ScrollablePattern()";
+       "OHOS::Ace::NG::ScrollablePattern::AccumulatingTerminateHelper(OHOS::Ace::NG::RectT<float>&, OHOS::Ace::NG::PaddingPropertyT<float>&, bool, unsigned int)";
+       "OHOS::Ace::NG::ScrollablePattern::AddEventsFiredInfo(OHOS::Ace::ScrollableEventType)";
+@@ -2634,6 +2644,7 @@
+       "OHOS::Ace::NG::ToolbarManager::OnToolBarManagerModifyDone()";
+       "OHOS::Ace::NG::ToolbarManager::SetSideBarDividerInfo(OHOS::Ace::NG::ToolbarInfo const&)";
+       "OHOS::Ace::NG::ToolbarManager::SetSideBarInfo(OHOS::Ace::NG::ToolbarInfo const&)";
++      "OHOS::Ace::NG::TossAnimationController::SetEnd(double)";
+       "OHOS::Ace::NG::TossAnimationController::StopTossAnimation()";
+       "OHOS::Ace::NG::UINode::~UINode()";
+       "OHOS::Ace::NG::UINode::AddChild(OHOS::Ace::RefPtr<OHOS::Ace::NG::UINode> const&, int, bool, bool, bool)";
+diff --git a/frameworks/base/utils/time_util.h b/frameworks/base/utils/time_util.h
+index 33ea1bf406c..035ffd11fc9 100644
+--- a/frameworks/base/utils/time_util.h
++++ b/frameworks/base/utils/time_util.h
+@@ -37,7 +37,7 @@ ACE_FORCE_EXPORT int64_t GetSysTimestamp();
+ /**
+ * return milliseconds to 1970-1-1 0:0:0
+ */
+-int64_t GetCurrentTimestamp();
++ACE_FORCE_EXPORT int64_t GetCurrentTimestamp();
+ ACE_FORCE_EXPORT int64_t GetCurrentTimestampMicroSecond();
+ std::string ConvertTimestampToStr(int64_t timestamp);
+ 
+diff --git a/frameworks/core/components_ng/pattern/slider/bridge/arkts_native_slider_bridge.cpp b/frameworks/core/components_ng/pattern/slider/bridge/arkts_native_slider_bridge.cpp
+index 0be6cc6e0c6..78584f79cd1 100644
+--- a/frameworks/core/components_ng/pattern/slider/bridge/arkts_native_slider_bridge.cpp
++++ b/frameworks/core/components_ng/pattern/slider/bridge/arkts_native_slider_bridge.cpp
+@@ -1595,11 +1595,8 @@ ArkUINativeModuleValue SliderBridge::SetDigitalCrownSensitivity(ArkUIRuntimeCall
+     EcmaVM* vm = runtimeCallInfo->GetVM();
+     CHECK_NULL_RETURN(vm, panda::NativePointerRef::New(vm, nullptr));
+ #ifdef SUPPORT_DIGITAL_CROWN
+-    EcmaVM* vm = runtimeCallInfo->GetVM();
+-    CHECK_NULL_RETURN(vm, panda::NativePointerRef::New(vm, nullptr));
+     Local<JSValueRef> firstArg = runtimeCallInfo->GetCallArgRef(NUM_0);
+     if (!IsJsView(firstArg, vm)) {
+-        throw new Error('The method does not support attributeModifier.');
+         return panda::JSValueRef::Undefined(vm);
+     }
+ 
+@@ -1613,7 +1610,7 @@ ArkUINativeModuleValue SliderBridge::SetDigitalCrownSensitivity(ArkUIRuntimeCall
+         GetArkUINodeModifiers()->getSliderModifier()->resetDigitalCrownSensitivity(nullptr);
+     } else {
+         GetArkUINodeModifiers()->getSliderModifier()->setDigitalCrownSensitivity(
+-            nullptr, static_cast<CrownSensitivity>(sensitivity));
++            nullptr, static_cast<ArkUI_Int32>(sensitivity));
+     }
+ #endif
+     return panda::JSValueRef::Undefined(vm);
+diff --git a/frameworks/core/components_ng/pattern/slider/bridge/slider_dynamic_modifier.cpp b/frameworks/core/components_ng/pattern/slider/bridge/slider_dynamic_modifier.cpp
+index 331d617a275..5f3a5ffdbaf 100644
+--- a/frameworks/core/components_ng/pattern/slider/bridge/slider_dynamic_modifier.cpp
++++ b/frameworks/core/components_ng/pattern/slider/bridge/slider_dynamic_modifier.cpp
+@@ -755,7 +755,7 @@ void SetDigitalCrownSensitivity(ArkUINodeHandle node, ArkUI_Int32 value)
+ #ifdef SUPPORT_DIGITAL_CROWN
+     auto* frameNode = GetFrameNode(node);
+     CHECK_NULL_VOID(frameNode);
+-    SliderModelNG::SetDigitalCrownSensitivity(frameNode, value);
++    SliderModelNG::SetDigitalCrownSensitivity(frameNode, static_cast<CrownSensitivity>(value));
+ #endif
+ }
+ 
+@@ -1324,7 +1324,7 @@ void SetSuffixImpl(ArkUINodeHandle node, ArkUINodeHandle suffix, ArkUISliderCust
+ void SetDigitalCrownSensitivityImpl(ArkUINodeHandle node, ArkUI_Int32 value)
+ {
+ #ifdef SUPPORT_DIGITAL_CROWN
+-    GetSliderModelImpl()->SetDigitalCrownSensitivity(value);
++    GetSliderModelImpl()->SetDigitalCrownSensitivity(static_cast<CrownSensitivity>(value));
+ #endif
+ }
+ 
+diff --git a/frameworks/core/components_ng/pattern/time_picker/timepicker_column_pattern.h b/frameworks/core/components_ng/pattern/time_picker/timepicker_column_pattern.h
+index e5c5cb6ff06..c22ae066999 100644
+--- a/frameworks/core/components_ng/pattern/time_picker/timepicker_column_pattern.h
++++ b/frameworks/core/components_ng/pattern/time_picker/timepicker_column_pattern.h
+@@ -168,7 +168,7 @@ private:
+     void GetAnimationColor(uint32_t index, uint32_t showCount, Color& color, bool selectedMark = false);
+     void UpdateAnimationColor(const RefPtr<PickerTheme>& pickerTheme);
+ #ifdef SUPPORT_DIGITAL_CROWN
+-    void HandleCrownMoveEvent(const CrownEvent& event);
++    void HandleCrownMoveEvent(const CrownEvent& event) override;
+ #endif
+     void TextPropertiesLinearAnimation(const RefPtr<TextLayoutProperty>& textLayoutProperty, uint32_t index,
+         uint32_t showCount, bool isDown, double scale) override;
+diff --git a/frameworks/core/interfaces/native/implementation/common_method_modifier.cpp b/frameworks/core/interfaces/native/implementation/common_method_modifier.cpp
+index 60ce25538f1..fa7f6ec3a24 100644
+--- a/frameworks/core/interfaces/native/implementation/common_method_modifier.cpp
++++ b/frameworks/core/interfaces/native/implementation/common_method_modifier.cpp
+@@ -3589,17 +3589,11 @@ void SetOnDigitalCrownImpl(Ark_NativePointer node,
+     if (optOnDigitalCrown) {
+         auto onDigitalCrown = [callback = CallbackHelper(*optOnDigitalCrown), node = weakNode](CrownEventInfo& info) {
+             PipelineContext::SetCallBackNode(node);
+-            auto stopPropagation = CallbackKeeper::Claim<Callback_Void>([&info]() {
+-                info.SetStopPropagation(true);
+-            });
+             Ark_CrownEvent crownEvent {
+-                .timestamp = ArkValue<Ark_Number>(info.GetTimeStamp().time_since_epoch().count()),
+-                .angularVelocity = ArkValue<Ark_Number>(info.GetAngularVelocity()),
+-                .degree = ArkValue<Ark_Number>(info.GetDegree()),
++                .timestamp = static_cast<Ark_Int64>(info.GetTimeStamp().time_since_epoch().count()),
++                .angularVelocity = static_cast<Ark_Float64>(info.GetAngularVelocity()),
++                .degree = static_cast<Ark_Float64>(info.GetDegree()),
+                 .action = ArkValue<Ark_CrownAction>(info.GetAction()),
+-#ifndef ARKUI_WEARABLE
+-                .stopPropagation = stopPropagation.ArkValue(),
+-#endif
+             };
+             callback.Invoke(crownEvent);
+         };
+-- 
+2.50.1
+

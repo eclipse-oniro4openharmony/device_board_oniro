@@ -7,6 +7,7 @@ the Oniro Project:
 |--------|--------|-------|
 | `emulator_x86_64` | QEMU virtual device | The **Oniro Emulator** for `x86_64` hosts (KVM on Linux, WHPX on Windows, HVF on Intel Macs). Best starting point for app and platform development. |
 | `emulator_arm64` | QEMU virtual device | The **Oniro Emulator** for `arm64` hosts: Apple Silicon Macs (HVF) and arm64 Linux (KVM). |
+| `emulator_watch_x86_64` | QEMU virtual device | The **Oniro Watch Emulator**: a round wearable with a crown and its own watch interface. See [Watch emulator](#-watch-emulator). |
 | `hybris_generic` | Volla Phone X23, Volla Phone Plinius | Oniro booting **natively** on MediaTek hardware via libhybris. See [Volla phones](#oniro-on-volla-phones-hybris_generic-target). |
 
 These BSPs enable developers to build and deploy Oniro on supported hardware.
@@ -288,6 +289,41 @@ the guest's traffic. The ethernet link then only carries hdc.
 An instance keeps its `/data` in `instances/N` next to the images and uses HDC
 port 55555+N, VNC display N and serial port 4444+N; delete the directory to
 reset it. The shared folder needs a QEMU with 9p support (Linux, macOS).
+
+### 📱 A phone around the screen, rotation
+
+`./run.sh --display device` shows the guest in the shape of a phone, with its side
+keys and a toolbar (back, home, screenshot, size, rotate). Rotating turns the
+window and the virtual accelerometer, so apps that allow it, such as Photos,
+switch to landscape. The window is a separate program,
+[oniro-emulator-ui](https://github.com/frankplus/oniro-emulator-ui): release
+archives include it for Linux and Windows; for your own build, put its `dist/`
+beside the images as `ui/`. It gets the picture over VNC, which QEMU limits to
+about 30 frames per second, so the plain window stays the default.
+
+### ⌚ Watch emulator
+
+`emulator_watch_x86_64` is a round 466x466 device of type `wearable`. Apps that
+support wearables get their watch layout; the others keep their phone layout.
+Its interface (faces, notifications, quick settings, app list, crown) is part
+of the Oniro SceneBoard, so build it with the Oniro HAP set
+(`vendor/oniro/oniro-haps`):
+
+```bash
+bash vendor/oniro/oniro-haps/build-oniro-haps.sh
+sudo docker exec -u root -w /home/openharmony/workdir oniro-build \
+     ./build.sh --product-name emulator_watch_x86_64 --device-type wearable --ccache \
+     --gn-args "oniro_install_custom_haps=true ace_engine_feature_enable_digital_crown=true"
+```
+
+`run.sh` opens a watch: scroll or drag the crown to turn it, click it to press
+it, and use the lower button for back. Without the program from
+oniro-emulator-ui the same watch opens in a browser.
+
+### 📦 Release archives
+
+`emulator/utils/pack-release.sh PRODUCT OUT.zip [UI_DIR]` packs the images as
+`oniro-app emulator install` expects them.
 
 ---
 

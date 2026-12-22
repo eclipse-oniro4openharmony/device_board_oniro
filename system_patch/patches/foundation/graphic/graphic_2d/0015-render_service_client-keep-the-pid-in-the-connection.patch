@@ -1,0 +1,40 @@
+From 2c1e7670f7d016c6580c0a351bd1bf860745d0e3 Mon Sep 17 00:00:00 2001
+From: Francesco Pham <francesco.pham1@h-partners.com>
+Date: Tue, 22 Dec 2026 12:34:25 +0000
+Subject: [PATCH] render_service_client: keep the pid in the connection token
+ id
+
+The id is the pid in the upper and the token's address in the lower half, but
+the whole 64-bit address was ORed in, which covers the pid. Apps forked from the
+same appspawn often get the same address, and so the same id. render_service
+then drops the second connection with all nodes of that app, which stays on its
+splash screen. On the watch emulator this hit 2 of 6 launches in a loop, and
+none of 21 with only the low half of the address.
+
+Change-Id: Icf1e66a6413ff9c38948629cb4e93cb5d22cf92b
+Signed-off-by: Francesco Pham <francesco.pham1@h-partners.com>
+---
+ .../src/platform/ohos/rs_render_service_connect_hub.cpp      | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/rosen/modules/render_service_base/src/platform/ohos/rs_render_service_connect_hub.cpp b/rosen/modules/render_service_base/src/platform/ohos/rs_render_service_connect_hub.cpp
+index a281294aee..6c8b9f4248 100755
+--- a/rosen/modules/render_service_base/src/platform/ohos/rs_render_service_connect_hub.cpp
++++ b/rosen/modules/render_service_base/src/platform/ohos/rs_render_service_connect_hub.cpp
+@@ -246,9 +246,12 @@ uint64_t RSRenderServiceConnectHub::GetRenderProcessTokenMaskId(sptr<IRemoteObje
+         return oldTokenMaskId;
+     }
+     sptr<RSIConnectionToken> token = new IRemoteStub<RSIConnectionToken>();
++    // Only the low half of the address: its upper bits would cover the pid. Apps forked from the same appspawn have
++    // the same addresses, and two with the same id share one entry in render_service, which then drops the second
++    // connection together with all of that app's nodes.
+     uint64_t tokenMaskId =
+         ((static_cast<uint64_t>(GetRealPid())) << 32) |
+-            static_cast<uint64_t>(reinterpret_cast<unsigned long int>(token.GetRefPtr()));
++            static_cast<uint32_t>(reinterpret_cast<uintptr_t>(token.GetRefPtr()));
+ 
+     auto renderProcess = iface_cast<RSIConnectToRenderProcess>(connectToRenderRemote);
+     if (renderProcess == nullptr) {
+-- 
+2.50.1
+

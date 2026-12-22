@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) 2026 Eclipse Oniro for OpenHarmony contributors.
+  SPDX-License-Identifier: Apache-2.0
+
+  The window of the watch emulator: a watch body around the guest's screen.
+  run.sh opens it. It talks to QEMU's VNC server over a WebSocket (RFB 3.8, raw
+  encoding) and needs nothing but a browser. emulator_touch in the guest takes
+  the left button as the finger, the wheel as the crown, the middle button as a
+  crown press and the right button as Back.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Oniro Watch Emulator</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; overflow: hidden; background: #23272f; }
+  body {
+    font: 15px system-ui, sans-serif; color: #c3cad5; user-select: none; -webkit-user-select: none;
+    background: radial-gradient(circle at 50% 45%, #3a414d, #1b1e24 75%);
+  }
+  /* Laid out at a fixed size, then scaled to the window. */
+  #stage { position: absolute; left: 50%; top: 50%; width: 600px; height: 840px; transform-origin: 0 0; }
+  .strap {
+    position: absolute; left: 160px; width: 280px; height: 1000px;
+    background: linear-gradient(90deg, #0d0f13, #2b3039 14%, #20242b 50%, #2b3039 86%, #0d0f13);
+  }
+  #strapTop { bottom: 610px; border-radius: 0 0 40px 40px; }
+  #strapBottom { top: 610px; border-radius: 40px 40px 0 0; }
+  .lug { position: absolute; width: 58px; height: 130px; background: linear-gradient(90deg, #565d69, #959dab 45%, #4a505b); }
+  .lug.l { left: 132px; } .lug.r { left: 410px; }
+  .lug.t { top: 122px; border-radius: 22px 22px 0 0; } .lug.b { bottom: 122px; border-radius: 0 0 22px 22px; }
+  #case {
+    position: absolute; left: 30px; top: 150px; width: 540px; height: 540px; border-radius: 50%;
+    background: conic-gradient(from 210deg, #5d6470, #b9c0cc, #6b7280, #8f97a5, #4b515c, #a4acb9, #5d6470);
+    box-shadow: 0 26px 60px #000a, inset 0 0 0 2px #ffffff30, inset 0 0 14px #0009;
+  }
+  #glass {
+    position: absolute; left: 20px; top: 20px; width: 500px; height: 500px; border-radius: 50%;
+    background: #000; box-shadow: 0 0 0 3px #14161a, inset 0 0 0 1px #3c424c;
+  }
+  #screen {
+    position: absolute; left: 17px; top: 17px; width: 466px; height: 466px; clip-path: circle(50%);
+    background: #000; cursor: pointer; touch-action: none;
+  }
+  #note {
+    position: absolute; left: 17px; top: 17px; width: 466px; height: 466px; border-radius: 50%; display: flex;
+    align-items: center; justify-content: center; text-align: center; padding: 60px; font-size: 24px; pointer-events: none;
+  }
+  .side { position: absolute; border: 0; padding: 0; cursor: pointer; touch-action: none; transition: translate .08s; }
+  .side:focus { outline: none; } .side:focus-visible { outline: 2px solid #ffb703; }
+  .side.pressed { translate: -6px 0; }
+  /* The buttons sit behind the case, at 2 and 4 o'clock. */
+  #crown {
+    left: 530px; top: 268px; width: 48px; height: 84px; border-radius: 8px 14px 14px 8px; rotate: -20deg;
+    cursor: ns-resize;
+    background:
+      linear-gradient(#0009, #0000 28%, #ffffff38 48%, #0000 72%, #0009),
+      repeating-linear-gradient(#a7afbc 0 3px, #474d58 3px 7px) 0 var(--turn, 0px);
+    box-shadow: inset -6px 0 5px #0006, 0 6px 14px #0008;
+  }
+  #back {
+    left: 536px; top: 494px; width: 34px; height: 76px; border-radius: 6px 12px 12px 6px; rotate: 20deg;
+    background: linear-gradient(90deg, #5d6470, #a4acb9 60%, #4b515c); box-shadow: 0 6px 14px #0008;
+  }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div class="strap" id="strapTop"></div><div class="strap" id="strapBottom"></div>
+  <div class="lug l t"></div><div class="lug r t"></div><div class="lug l b"></div><div class="lug r b"></div>
+  <button class="side" id="crown" aria-label="Crown" title="Crown: scroll or drag to turn, click to press"></button>
+  <button class="side" id="back" aria-label="Back" title="Back"></button>
+  <div id="case"><div id="glass"><canvas id="screen" width="466" height="466"></canvas><div id="note">Starting…</div></div></div>
+</div>
+<script>
+'use strict';
+const PORT = '@WS_PORT@';            // filled in by run.sh
+const FINGER = 1, PRESS = 2, BACK = 4, UP = 8, DOWN = 16;   // RFB button mask
+const $ = (id) => document.getElementById(id);
+const stage = $('stage'), screen = $('screen'), note = $('note'), crown = $('crown'), back = $('back');
+const context = screen.getContext('2d', { alpha: false });
+
+// ---- RFB client ------------------------------------------------
+let socket = null, ready = false, everReady = false;
+let x = 0, y = 0, buttons = 0;
+
+class Reader {
+  constructor() { this.chunks = []; this.size = 0; this.need = 0; this.wake = null; }
+  push(data) {
+    this.chunks.push(new Uint8Array(data)); this.size += data.byteLength;
+    if (this.wake && this.size >= this.need) { const w = this.wake; this.wake = null; w(); }
+  }
+  async take(n) {
+    if (this.size < n) { this.need = n; await new Promise((resolve) => { this.wake = resolve; }); }
+    const out = new Uint8Array(n);
+    for (let at = 0; at < n;) {
+      const chunk = this.chunks[0], part = chunk.subarray(0, n - at);
+      out.set(part, at); at += part.length;
+      if (part.length === chunk.length) this.chunks.shift(); else this.chunks[0] = chunk.subarray(part.length);
+    }
+    this.size -= n;
+    return new DataView(out.buffer);
+  }
+}
+
+function send(...bytes) { if (socket && socket.readyState === 1) socket.send(new Uint8Array(bytes)); }
+const u16 = (v) => [v >> 8 & 255, v & 255];
+const s32 = (v) => [v >> 24 & 255, v >> 16 & 255, v >> 8 & 255, v & 255];
+const askUpdate = (incremental) => send(3, incremental, 0, 0, 0, 0, ...u16(screen.width), ...u16(screen.height));
+const sendPointer = (mask) => { if (ready) send(5, mask, ...u16(x), ...u16(y)); };
+
+// Older QEMUs pad the width to a multiple of 16: one CSS pixel per pixel, and the circle cuts the rest off.
+function resize(w, h) {
+  if (screen.width !== w || screen.height !== h) { screen.width = w; screen.height = h; }
+  screen.style.width = `${w}px`;
+  screen.style.clipPath = `circle(${h / 2}px at ${h / 2}px ${h / 2}px)`;
+}
+
+async function session(input) {
+  await input.take(12);
+  send(...new TextEncoder().encode('RFB 003.008\n'));
+  const types = new Uint8Array((await input.take((await input.take(1)).getUint8(0))).buffer);
+  if (!types.includes(1)) throw new Error('the VNC server wants a password');
+  send(1);
+  if ((await input.take(4)).getUint32(0) !== 0) throw new Error('the VNC server refused the connection');
+  send(1);                                                      // shared
+  const init = await input.take(24);
+  resize(init.getUint16(0), init.getUint16(2));
+  await input.take(init.getUint32(20));                         // name
+  send(0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0);   // R, G, B, unused
+  send(2, 0, 0, 2, ...s32(0), ...s32(-223));                    // raw, desktop size
+  ready = everReady = true; note.textContent = '';
+  askUpdate(0);
+  for (;;) {
+    const type = (await input.take(1)).getUint8(0);
+    if (type === 0) {
+      const count = (await input.take(3)).getUint16(1);
+      let whole = 1;
+      for (let i = 0; i < count; i++) {
+        const r = await input.take(12);
+        const w = r.getUint16(4), h = r.getUint16(6), encoding = r.getInt32(8);
+        if (encoding === -223) { resize(w, h); whole = 0; continue; }
+        if (encoding !== 0) throw new Error(`unknown encoding ${encoding}`);
+        if (w * h === 0) continue;
+        const pixels = new Uint8ClampedArray((await input.take(w * h * 4)).buffer);
+        for (let p = 3; p < pixels.length; p += 4) pixels[p] = 255;
+        context.putImageData(new ImageData(pixels, w, h), r.getUint16(0), r.getUint16(2));
+      }
+      askUpdate(whole);
+    } else if (type === 1) {                                    // colour map
+      await input.take((await input.take(5)).getUint16(3) * 6);
+    } else if (type === 3) {                                    // clipboard
+      await input.take((await input.take(7)).getUint32(3));
+    } else if (type !== 2) {
+      throw new Error(`unknown message ${type}`);
+    }
+  }
+}
+
+function connect() {
+  const input = new Reader();
+  socket = new WebSocket(`ws://127.0.0.1:${PORT}`, 'binary');
+  socket.binaryType = 'arraybuffer';
+  socket.onmessage = (e) => input.push(e.data);
+  socket.onclose = () => {
+    ready = false; buttons = 0;
+    note.textContent = everReady ? 'Emulator stopped' : 'Starting…';
+    if (everReady) { context.fillStyle = '#000'; context.fillRect(0, 0, screen.width, screen.height); }
+    setTimeout(connect, 1000);
+  };
+  const mine = socket;
+  session(input).catch((e) => { console.error(e); mine.close(); });
+}
+
+// ---- Touch -----------------------------------------------------
+function locate(e) {
+  const box = screen.getBoundingClientRect();
+  const clamp = (v, max) => Math.max(0, Math.min(max - 1, Math.round(v)));
+  x = clamp((e.clientX - box.left) / box.width * screen.width, screen.width);
+  y = clamp((e.clientY - box.top) / box.height * screen.height, screen.height);
+}
+function hold(mask) { buttons |= mask; sendPointer(buttons); }
+function release(mask) { buttons &= ~mask; sendPointer(buttons); }
+
+screen.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return;
+  screen.setPointerCapture(e.pointerId); locate(e); hold(FINGER);
+});
+screen.addEventListener('pointermove', (e) => { if (buttons & FINGER) { locate(e); sendPointer(buttons); } });
+for (const end of ['pointerup', 'pointercancel']) {
+  screen.addEventListener(end, (e) => { if (buttons & FINGER) { locate(e); release(FINGER); } });
+}
+
+// ---- Buttons anywhere on the watch, and the two on its side -----
+const maskOf = (e) => ({ 1: PRESS, 2: BACK })[e.button];
+const shown = (mask, on) => (mask === PRESS ? crown : back).classList.toggle('pressed', on);
+function press(mask, on) { shown(mask, on); if (on) hold(mask); else release(mask); }
+addEventListener('mousedown', (e) => { const m = maskOf(e); if (m) { e.preventDefault(); press(m, true); } });
+addEventListener('mouseup', (e) => { const m = maskOf(e); if (m && buttons & m) press(m, false); });
+addEventListener('contextmenu', (e) => e.preventDefault());
+addEventListener('blur', () => { for (const m of [PRESS, BACK]) if (buttons & m) press(m, false); });
+
+back.addEventListener('pointerdown', (e) => { if (e.button === 0) { back.setPointerCapture(e.pointerId); press(BACK, true); } });
+for (const end of ['pointerup', 'pointercancel']) back.addEventListener(end, () => { if (buttons & BACK) press(BACK, false); });
+
+// ---- Crown -----------------------------------------------------
+const CLICK_PX = 100;                // wheel travel of one click, as browsers report it
+const DRAG_PX = 16;                  // finger travel on the crown for one click
+let travel = 0, shownTurn = 0;
+function turn(px, perClick) {
+  shownTurn += px / perClick * DRAG_PX;
+  crown.style.setProperty('--turn', `${shownTurn % 7}px`);
+  travel += px / perClick;
+  for (; Math.abs(travel) >= 1; travel -= Math.sign(travel)) {
+    const mask = travel > 0 ? DOWN : UP;
+    sendPointer(buttons | mask); sendPointer(buttons);
+  }
+}
+addEventListener('wheel', (e) => {
+  e.preventDefault();
+  turn(e.deltaMode === 0 ? e.deltaY : e.deltaY * CLICK_PX / 3, CLICK_PX);
+}, { passive: false });
+
+let grabY = null, turned = false;
+crown.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return;
+  crown.setPointerCapture(e.pointerId); grabY = e.clientY; turned = false; travel = 0; shown(PRESS, true);
+});
+crown.addEventListener('pointermove', (e) => {
+  if (grabY === null) return;
+  if (!turned && Math.abs(e.clientY - grabY) < 4) return;       // still a press
+  if (!turned) { turned = true; shown(PRESS, false); }
+  // Pushing the crown's rim down brings later rows into view, like a wheel turned down.
+  turn(e.clientY - grabY, DRAG_PX); grabY = e.clientY;
+});
+crown.addEventListener('pointerup', () => {
+  if (grabY !== null && !turned) { press(PRESS, true); setTimeout(() => press(PRESS, false), 60); }
+  grabY = null;
+});
+crown.addEventListener('pointercancel', () => { grabY = null; shown(PRESS, false); });
+
+addEventListener('keydown', (e) => {
+  const act = {
+    ArrowDown: () => turn(1, 1), ArrowUp: () => turn(-1, 1),
+    Home: () => press(PRESS, true), Escape: () => press(BACK, true)
+  }[e.key];
+  if (act && (!e.repeat || e.key.startsWith('Arrow'))) { e.preventDefault(); act(); }
+});
+addEventListener('keyup', (e) => {
+  const mask = { Home: PRESS, Escape: BACK }[e.key];
+  if (mask && buttons & mask) press(mask, false);
+});
+
+// ---- Window ----------------------------------------------------
+function fit() {
+  const scale = Math.min(innerWidth / 640, innerHeight / 700);
+  stage.style.transform = `scale(${scale}) translate(-50%, -50%)`;
+}
+addEventListener('resize', fit);
+fit();
+connect();
+</script>
+</body>
+</html>

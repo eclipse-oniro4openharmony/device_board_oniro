@@ -174,6 +174,12 @@ mkdir -p ${OUT_PKG_DIR}
 cp -f ${KERNEL_OBJ_TMP_PATH}/arch/${KERNEL_ARCH}/boot/${KERNEL_IMAGE} ${OUT_PKG_DIR}
 cp -f ${BUILD_SCRIPT_PATH}/kernel/run.bat ${OUT_PKG_DIR}
 cp -f ${BUILD_SCRIPT_PATH}/kernel/run.sh ${OUT_PKG_DIR}
+# The watch emulator has a round 466x466 panel at 320 dpi.
+if [[ "${PRODUCT_NAME}" == emulator_watch_* ]]; then
+    sed -i -e 's/^DEFAULT_RES=.*/DEFAULT_RES="466x466"/' -e 's/"Oniro Emulator/"Oniro Watch Emulator/' ${OUT_PKG_DIR}/run.sh
+    # The watch drawn around the screen: run.sh uses it when it is there.
+    cp -f ${BUILD_SCRIPT_PATH}/kernel/watch.html ${OUT_PKG_DIR}
+fi
 
 popd
 

@@ -1,0 +1,45 @@
+From baacfc44a1a0d037a33c1c0c0b2704749cc9937f Mon Sep 17 00:00:00 2001
+From: Francesco Pham <francesco.pham1@h-partners.com>
+Date: Tue, 22 Dec 2026 12:34:24 +0000
+Subject: [PATCH] No AVX-512 kernels on the watch emulator
+
+As on emulator_x86_64.
+
+Change-Id: I8bc434e51d7f303078965d805dc8f4723a0b74bf
+Signed-off-by: Francesco Pham <francesco.pham1@h-partners.com>
+---
+ .../source/mindspore-lite/src/litert/kernel/cpu/BUILD.gn       | 3 ++-
+ .../mindspore-lite/src/litert/kernel/cpu/nnacl_c/BUILD.gn      | 3 ++-
+ 2 files changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/mindspore-src/source/mindspore-lite/src/litert/kernel/cpu/BUILD.gn b/mindspore-src/source/mindspore-lite/src/litert/kernel/cpu/BUILD.gn
+index 0543ee4d..3731d8c0 100644
+--- a/mindspore-src/source/mindspore-lite/src/litert/kernel/cpu/BUILD.gn
++++ b/mindspore-src/source/mindspore-lite/src/litert/kernel/cpu/BUILD.gn
+@@ -250,7 +250,8 @@ control_kernel_sources = [
+ ]
+ 
+ # emulator not support avx512
+-if (!is_emulator && product_name != "emulator_x86_64") {
++if (!is_emulator && product_name != "emulator_x86_64" &&
++    product_name != "emulator_watch_x86_64") {
+   cpu_kernel_sources += [
+     "fp32/convolution_im2col_avx512_fp32.cc",
+     "fp32/matmul_fp32_avx512.cc",
+diff --git a/mindspore-src/source/mindspore-lite/src/litert/kernel/cpu/nnacl_c/BUILD.gn b/mindspore-src/source/mindspore-lite/src/litert/kernel/cpu/nnacl_c/BUILD.gn
+index dfd16610..94e3df25 100644
+--- a/mindspore-src/source/mindspore-lite/src/litert/kernel/cpu/nnacl_c/BUILD.gn
++++ b/mindspore-src/source/mindspore-lite/src/litert/kernel/cpu/nnacl_c/BUILD.gn
+@@ -922,7 +922,8 @@ arm64_only_sources += arm64_fp32_kernel_sources
+ x86_64_only_sources = sse_avx_avx512_sources
+ x86_64_only_sources += avx_fp32_kernel_sources
+ # emulator not support avx512
+-if (is_emulator || product_name == "emulator_x86_64") {
++if (is_emulator || product_name == "emulator_x86_64" ||
++    product_name == "emulator_watch_x86_64") {
+   not_needed(avx512_fp32_kernel_sources)
+   not_needed(gemm_avx512_kernel_sources)
+   not_needed(gemm_mask_avx512_kernel_sources)
+-- 
+2.50.1
+

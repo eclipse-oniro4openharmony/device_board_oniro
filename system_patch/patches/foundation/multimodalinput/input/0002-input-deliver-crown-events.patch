@@ -1,0 +1,37 @@
+From bd47b30a8223b12ad4391f2858461a81963459e3 Mon Sep 17 00:00:00 2001
+From: Francesco Pham <francesco.pham1@h-partners.com>
+Date: Tue, 22 Dec 2026 12:34:16 +0000
+Subject: [PATCH 2/2] input: deliver crown events
+
+GetClientFd looks up the device in the list of touch-downs. A crown never
+touches the screen, so it has no entry there and every one of its events was
+dropped. Create the entry for a crown.
+
+Change-Id: Ic8004ab6a3419d07c61dfde5f97eb4ec577242de
+Signed-off-by: Francesco Pham <francesco.pham1@h-partners.com>
+---
+ service/window_manager/src/input_windows_manager.cpp | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/service/window_manager/src/input_windows_manager.cpp b/service/window_manager/src/input_windows_manager.cpp
+index 2d30f45..c343dd8 100644
+--- a/service/window_manager/src/input_windows_manager.cpp
++++ b/service/window_manager/src/input_windows_manager.cpp
+@@ -468,8 +468,12 @@ int32_t InputWindowsManager::GetClientFd(std::shared_ptr<PointerEvent> pointerEv
+     auto& infos = TouchItemDownInfos();
+     auto devIter = infos.find(deviceId);
+     if (devIter == infos.end()) {
+-        MMI_HILOGI("get deviceId failed:%{public}d", deviceId);
+-        return INVALID_FD;
++        if (pointerEvent->GetSourceType() != PointerEvent::SOURCE_TYPE_CROWN) {
++            MMI_HILOGI("get deviceId failed:%{public}d", deviceId);
++            return INVALID_FD;
++        }
++        // A crown never touches the screen, so nothing else creates its entry.
++        devIter = infos.try_emplace(deviceId).first;
+     }
+     auto iter = devIter->second.find(pointerEvent->GetPointerId());
+     if (pointerEvent->GetSourceType() == PointerEvent::SOURCE_TYPE_TOUCHSCREEN) {
+-- 
+2.50.1
+

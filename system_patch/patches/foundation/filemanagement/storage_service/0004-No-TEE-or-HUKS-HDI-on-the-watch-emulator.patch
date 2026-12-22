@@ -1,0 +1,31 @@
+From b51897b4780f518ba9390387825f07498f0bc03a Mon Sep 17 00:00:00 2001
+From: Francesco Pham <francesco.pham1@h-partners.com>
+Date: Tue, 22 Dec 2026 12:34:24 +0000
+Subject: [PATCH] No TEE or HUKS HDI on the watch emulator
+
+As on the other Oniro emulators.
+
+Change-Id: If1ff008e322a98be38c8fba949903632e4544604
+Signed-off-by: Francesco Pham <francesco.pham1@h-partners.com>
+---
+ storage_service_aafwk.gni | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/storage_service_aafwk.gni b/storage_service_aafwk.gni
+index b17023b..5b7452f 100644
+--- a/storage_service_aafwk.gni
++++ b/storage_service_aafwk.gni
+@@ -50,8 +50,10 @@ declare_args() {
+       defined(global_parts_info.filemanagement_disk_manager)
+   # No TEE or HUKS HDI on the Oniro emulators either.
+   enable_tee_client = !is_emulator && product_name != "emulator_x86_64" &&
++                      product_name != "emulator_watch_x86_64" &&
+                       product_name != "emulator_arm64"
+   enable_huks_hdi = !is_emulator && product_name != "emulator_x86_64" &&
++                      product_name != "emulator_watch_x86_64" &&
+                     product_name != "emulator_arm64"
+ }
+ 
+-- 
+2.50.1
+

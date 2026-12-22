@@ -1,0 +1,28 @@
+From 88b2cf531958cd207a639a65a8d12487c6821833 Mon Sep 17 00:00:00 2001
+From: Francesco Pham <francesco.pham1@h-partners.com>
+Date: Tue, 22 Dec 2026 12:34:24 +0000
+Subject: [PATCH] Use the Oniro HAP set on the watch emulator
+
+emulator_watch_x86_64 installs the same HAPs as the other Oniro emulators.
+
+Change-Id: Iec4a6e25769bcb689d6be3b49db046af80313523
+Signed-off-by: Francesco Pham <francesco.pham1@h-partners.com>
+---
+ BUILD.gn | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/BUILD.gn b/BUILD.gn
+index 5dc4936..75e562e 100755
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -529,6 +529,7 @@ group("hap") {
+   } else if (defined(product_name) &&
+              (product_name == "hybris_generic" ||
+               product_name == "emulator_x86_64" ||
++              product_name == "emulator_watch_x86_64" ||
+               product_name == "emulator_arm64")) {
+     # The Oniro products (the phones and the x86_64 and arm64 emulators) share
+     # vendor/oniro's HAP set.
+-- 
+2.50.1
+

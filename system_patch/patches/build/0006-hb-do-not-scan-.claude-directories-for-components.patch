@@ -1,0 +1,29 @@
+From 4392f8d8d7e67f70e360631a224cc13411e43294 Mon Sep 17 00:00:00 2001
+From: Francesco Pham <francesco.pham1@h-partners.com>
+Date: Tue, 22 Dec 2026 12:34:16 +0000
+Subject: [PATCH] hb: do not scan .claude directories for components
+
+They can hold git worktrees, whose bundle.json files are then found twice.
+
+Change-Id: Ibe4cf531e003a9481ddb0361d487383f413353df
+Signed-off-by: Francesco Pham <francesco.pham1@h-partners.com>
+---
+ hb/util/loader/subsystem_scan.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/hb/util/loader/subsystem_scan.py b/hb/util/loader/subsystem_scan.py
+index c0474574..7f4929fa 100755
+--- a/hb/util/loader/subsystem_scan.py
++++ b/hb/util/loader/subsystem_scan.py
+@@ -57,7 +57,7 @@ def _read_config(subsystem_config_file, example_subsystem_file):
+ def _scan_build_file(subsystem_path, enable_depth_optimization):
+     _files = []
+     _bundle_files = []
+-    _ignore_dirs = [ '.git', '.gitee', '.github', 'doc', 'docs', 'node_modules']
++    _ignore_dirs = [ '.git', '.gitee', '.github', '.claude', 'doc', 'docs', 'node_modules']
+     max_depth = 5
+     bundle_dirs = set()
+ 
+-- 
+2.50.1
+

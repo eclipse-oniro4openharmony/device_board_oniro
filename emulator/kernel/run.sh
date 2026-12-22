@@ -50,7 +50,13 @@ Options:
       --display UI       Window backend: gtk, cocoa or sdl (default: cocoa on
                          macOS, else gtk if QEMU has it, else sdl). The gtk and
                          cocoa windows have Machine > Power Down, which is the
-                         phone's power button.
+                         phone's power button. "device" is a window in the
+                         shape of the phone or watch, with its buttons and a
+                         toolbar. The watch emulator defaults to it, or,
+                         where it cannot run, to "browser": the same in a
+                         browser window (Chrome, Chromium, Edge, Brave, or a
+                         tab of the default browser). ONIRO_BROWSER picks a
+                         Chromium-based browser.
       --gpu MODE         Render on the host's GPU (virgl): auto, on or off
                          (default: auto, i.e. the GPU if this host and QEMU
                          can, else software; on fails instead)
@@ -494,6 +500,74 @@ if [[ "$headless" == false ]]; then
   esac
 fi
 
+# ---- Device window ---------------------------------------------
+# A program of its own (ui/, built from the oniro-emulator-ui project) draws a
+# phone or a watch around the guest's screen, which it gets from QEMU's VNC
+# server. For the watch images, which come with watch.html, that page does the
+# same in a browser where the program is missing or cannot run.
+find_ui_app() {
+  local dir="$image_dir/ui" bin
+  case "$host_os" in
+    Darwin)                bin="$dir/macos/oniro-emulator-ui" ;;
+    MINGW*|MSYS*|CYGWIN*)  bin="$dir/windows-x86_64/oniro-emulator-ui.exe" ;;
+    *)                     bin="$dir/linux-$(uname -m)/oniro-emulator-ui" ;;
+  esac
+  bin="${ONIRO_UI:-$bin}"
+  [[ -x "$bin" ]] && "$bin" --check >/dev/null 2>&1 || return 1
+  echo "$(cd "$(dirname "$bin")" && pwd)/$(basename "$bin")"
+}
+find_chromium() {
+  local b
+  if [[ -n "${ONIRO_BROWSER:-}" ]]; then
+    command -v "$ONIRO_BROWSER"
+    return
+  fi
+  for b in google-chrome google-chrome-stable chromium chromium-browser microsoft-edge brave-browser \
+      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+      "/Applications/Chromium.app/Contents/MacOS/Chromium" \
+      "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" \
+      "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser" \
+      "/c/Program Files/Google/Chrome/Application/chrome.exe" \
+      "/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe" \
+      "/c/Program Files/Microsoft/Edge/Application/msedge.exe"; do
+    command -v "$b" 2>/dev/null && return
+  done
+  return 1
+}
+
+find_opener() {
+  case "$host_os" in
+    Darwin)                command -v open ;;
+    MINGW*|MSYS*|CYGWIN*)  command -v explorer.exe ;;
+    *)                     command -v xdg-open ;;
+  esac
+}
+
+ui_app=""
+browser=""
+opener=""
+skin=phone
+if [[ -f "$image_dir/watch.html" ]]; then
+  skin=watch
+fi
+if [[ "$headless" == false && ( "$ui" == device || "$ui" == browser || ( -z "$ui" && "$skin" == watch ) ) ]]; then
+  if [[ "$ui" != browser ]]; then
+    ui_app=$(find_ui_app) || true
+  fi
+  if [[ -z "$ui_app" && "$skin" == watch ]]; then
+    browser=$(find_chromium) || opener=$(find_opener) || true
+  fi
+  if [[ -n "$ui_app$browser$opener" ]]; then
+    ui=device
+  elif [[ "$ui" == browser && "$skin" != watch ]]; then
+    error "--display browser: only the watch emulator has it."
+  elif [[ -n "$ui" ]]; then
+    error "--display ${ui}: the window's program (ui/ beside the images) is missing or cannot run here."
+  else
+    warn "Neither the watch window nor a browser can run here: using a plain window."
+  fi
+fi
+
 # ---- Host audio ------------------------------------------------
 # The guest plays to and records from the ES1370 card, and -audiodev connects
 # it to the host. QEMU 8 and later exit when a requested backend cannot start,
@@ -587,7 +661,7 @@ try_gpu() {
 
 # --gpu auto: say why the host cannot render for the guest, or nothing if it can.
 gpu_unavailable() {
-  if [[ "$headless" == true ]]; then
+  if [[ "$headless" == true || "$ui" == device ]]; then
     try_gpu egl-headless || true
   elif [[ "$host_os" == Linux && -n "${SSH_CONNECTION:-}" ]]; then
     echo "the window is forwarded over SSH"
@@ -638,6 +712,29 @@ if [[ "$headless" == true ]]; then
     display_args+=(-display "vnc=0.0.0.0:${vnc_display}")
   fi
   serial_args=(-serial "telnet:0.0.0.0:${serial_port},server,nowait")
+elif [[ "$ui" == device ]]; then
+  # Only this host may connect. There is no password, so the ports are random:
+  # a web page could otherwise reach the WebSocket at a well-known address.
+  port_taken() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+  ws_port=$((20000 + RANDOM % 10000 * 2))
+  while port_taken "$ws_port" || port_taken $((ws_port + 1)); do
+    ws_port=$((20000 + RANDOM % 10000 * 2))
+  done
+  vnc_port=$((ws_port + 1))
+  vnc_opts="127.0.0.1:$((vnc_port - 5900))"
+  if [[ -z "$ui_app" ]]; then
+    vnc_opts+=",websocket=${ws_port}"
+  fi
+  display_args=(
+    -nographic
+    -vga none
+    -device "${gpu_device},xres=${res_w},yres=${res_h},max_outputs=1,addr=08.0"
+  )
+  if [[ "$gpu" == true ]]; then
+    display_args+=(-display egl-headless -vnc "$vnc_opts")
+  else
+    display_args+=(-vnc "$vnc_opts")
+  fi
 else
   # GTK zooms to fit by default with virtio-gpu and then sends the window size
   # to the guest as its display mode, replacing xres/yres: the window opens at
@@ -648,7 +745,7 @@ else
     sdl)       ui_opts="$ui,gl=${gpu_gl}" ;;
     cocoa)     ui_opts="$ui"
                [[ "$gpu" == false ]] || ui_opts+=",gl=${gpu_gl}" ;;
-    *)         error "Unknown display backend: $ui (use gtk, cocoa or sdl)" ;;
+    *)         error "Unknown display backend: $ui (use gtk, cocoa, sdl, device or browser)" ;;
   esac
   # With an absolute pointer (virtio-tablet) the window hides the host pointer
   # and expects the guest to draw one, but the guest turns clicks into touches
@@ -723,7 +820,15 @@ if [[ "$headless" == true ]]; then
   info "  HDC        -> hdc tconn $connect_key"
 else
   info "Mode            : graphical ($ui)"
-  if [[ "$ui" == sdl ]]; then
+  if [[ "$ui" == device ]]; then
+    if [[ -n "$browser" && "$host_os" == Darwin ]]; then
+      info "Stop            : quit the window's browser (Cmd-Q)"
+    elif [[ -n "$ui_app$browser" ]]; then
+      info "Stop            : close the window"
+    else
+      info "Stop            : type Ctrl-A x here"
+    fi
+  elif [[ "$ui" == sdl ]]; then
     info "Power button    : type Ctrl-A c here, then system_powerdown"
   else
     info "Power button    : Machine > Power Down in the window menu"
@@ -736,6 +841,46 @@ info "Starting QEMU..."
 # and the guest's emulator_touch daemon turns clicks and drags in the window
 # into touches (left button = finger, right button = Back).
 cd "$image_dir"
+
+# Shows the device and, where the window is a process of its own, ends QEMU ($1)
+# when it is closed and closes it when QEMU ends.
+device_window() {
+  local dir page window
+  if [[ -n "$ui_app" ]]; then
+    "$ui_app" --port "$vnc_port" --skin "$skin" --screen "${res_w}x${res_h}" \
+      --title "Oniro Emulator${instance:+ $instance}" &
+  else
+    dir="$(cd "$disk_dir" && pwd)/watch-window"
+    mkdir -p "$dir"
+    sed "s/@WS_PORT@/${ws_port}/" watch.html > "$dir/watch.html"
+    if command -v cygpath >/dev/null 2>&1; then
+      dir=$(cygpath -m "$dir")
+      page="file:///$dir/watch.html"
+    else
+      page="file://$dir/watch.html"
+    fi
+    page="${page// /%20}"
+    if [[ -z "$browser" ]]; then
+      "$opener" "$page"
+      return
+    fi
+    # A profile of its own keeps the window apart from the user's browser.
+    "$browser" --app="$page" --user-data-dir="$dir/profile" --window-size=560,640 \
+      --no-first-run --no-default-browser-check --disable-sync --disable-extensions &
+  fi
+  window=$!
+  while kill -0 "$1" 2>/dev/null; do
+    if ! kill -0 "$window" 2>/dev/null; then
+      kill "$1" 2>/dev/null
+      return
+    fi
+    sleep 1
+  done
+  kill "$window" 2>/dev/null
+}
+if [[ "$ui" == device ]]; then
+  device_window $$ </dev/null >/dev/null 2>&1 &
+fi
 
 exec "$qemu_bin" \
   -name "Oniro Emulator${instance:+ $instance}" \
