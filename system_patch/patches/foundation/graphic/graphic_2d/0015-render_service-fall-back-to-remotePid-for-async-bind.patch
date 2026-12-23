@@ -1,0 +1,115 @@
+From 0e1a4223838885ca1c71548a978ac7b0cd0afbc7 Mon Sep 17 00:00:00 2001
+From: Matej Knopp <matej.knopp@gmail.com>
+Date: Wed, 23 Dec 2026 21:59:08 +0100
+Subject: [PATCH] render_service: fall back to remotePid for async binder calls
+
+Linux binder zeroes sender_pid for TF_ONE_WAY (TF_ASYNC) transactions,
+so GetCallingPid() returns 0 in OnRemoteRequest() and PID checks reject
+calls such as REGISTER_SURFACE_BUFFER_CALLBACK (stalling XComponent
+TEXTURE mode after 4 frames), REGISTER_APPLICATION_AGENT,
+SET_HARDWARE_ENABLED, UNREGISTER_FRAME_RATE_LINKER, and
+UNREGISTER_TYPEFACE.
+
+Fall back to the per-client remotePid_ saved synchronously in
+CreateConnection() when GetCallingPid() == 0 on both
+RSClientToRenderConnectionStub and RSClientToServiceConnectionStub.
+
+Change-Id: Ic77cf2bafd57895465b37988d529492a9d78b2a9
+Signed-off-by: Matej Knopp <matej.knopp@gmail.com>
+---
+ .../core/transaction/rs_client_to_render_connection.h        | 1 +
+ .../transaction/zidl/rs_client_to_render_connection_stub.cpp | 5 ++++-
+ .../transaction/zidl/rs_client_to_render_connection_stub.h   | 1 +
+ .../transaction/rs_client_to_service_connection.h            | 1 +
+ .../zidl/rs_client_to_service_connection_stub.cpp            | 3 +++
+ .../transaction/zidl/rs_client_to_service_connection_stub.h  | 1 +
+ 6 files changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/rosen/modules/render_service/core/transaction/rs_client_to_render_connection.h b/rosen/modules/render_service/core/transaction/rs_client_to_render_connection.h
+index fc63a66..a9b4dfc 100644
+--- a/rosen/modules/render_service/core/transaction/rs_client_to_render_connection.h
++++ b/rosen/modules/render_service/core/transaction/rs_client_to_render_connection.h
+@@ -166,6 +166,7 @@ private:
+     int32_t UnRegisterSurfaceOcclusionChangeCallback(NodeId id) override;
+ 
+     std::string GetBundleName(pid_t pid) override;
++    pid_t GetRemotePid() const override { return remotePid_; }
+     int32_t SetLogicalCameraRotationCorrection(ScreenId id, ScreenRotation logicalCorrection) override;
+ 
+     int32_t RegisterFrameStabilityDetection(
+diff --git a/rosen/modules/render_service/core/transaction/zidl/rs_client_to_render_connection_stub.cpp b/rosen/modules/render_service/core/transaction/zidl/rs_client_to_render_connection_stub.cpp
+index 117ed9b..1528884 100644
+--- a/rosen/modules/render_service/core/transaction/zidl/rs_client_to_render_connection_stub.cpp
++++ b/rosen/modules/render_service/core/transaction/zidl/rs_client_to_render_connection_stub.cpp
+@@ -279,6 +279,9 @@ int RSClientToRenderConnectionStub::OnRemoteRequest(
+     uint32_t parcelNumber = RS_PROFILER_ON_REMOTE_REQUEST(this, code, data, reply, option);
+     AshmemFdContainer::SetIsUnmarshalThread(false);
+     pid_t callingPid = GetCallingPid();
++    if (callingPid == 0) {
++        callingPid = GetRemotePid();
++    }
+     RSMarshallingHelper::SetCallingPid(callingPid);
+     auto tid = gettid();
+     {
+@@ -589,7 +592,7 @@ int RSClientToRenderConnectionStub::OnRemoteRequest(
+         }
+         // LCOV_EXCL_START
+         case static_cast<uint32_t>(RSIClientToRenderConnectionInterfaceCode::REGISTER_APPLICATION_AGENT): {
+-            pid_t pid = GetCallingPid();
++            pid_t pid = callingPid;
+             RS_PROFILER_PATCH_PID(data, pid);
+             auto remoteObject = data.ReadRemoteObject();
+             if (remoteObject == nullptr) {
+diff --git a/rosen/modules/render_service/core/transaction/zidl/rs_client_to_render_connection_stub.h b/rosen/modules/render_service/core/transaction/zidl/rs_client_to_render_connection_stub.h
+index 21ea09a..2af6f17 100644
+--- a/rosen/modules/render_service/core/transaction/zidl/rs_client_to_render_connection_stub.h
++++ b/rosen/modules/render_service/core/transaction/zidl/rs_client_to_render_connection_stub.h
+@@ -38,6 +38,7 @@ public:
+ private:
+     static const RSInterfaceCodeSecurityManager securityManager_;
+     virtual std::string GetBundleName(pid_t pid) { return {}; }
++    virtual pid_t GetRemotePid() const { return 0; }
+     virtual bool RegisterSurfaceTransactionListenerNew(sptr<RSISurfaceTransactionListener> listener,
+     uint64_t listenerId, uint32_t pid, uint32_t tid) { return 0; }
+     bool ReadDataBaseRs(DataBaseRs& info, MessageParcel& data);
+diff --git a/rosen/modules/render_service/main/render_server/transaction/rs_client_to_service_connection.h b/rosen/modules/render_service/main/render_server/transaction/rs_client_to_service_connection.h
+index 2cf1310..21c2cdf 100644
+--- a/rosen/modules/render_service/main/render_server/transaction/rs_client_to_service_connection.h
++++ b/rosen/modules/render_service/main/render_server/transaction/rs_client_to_service_connection.h
+@@ -427,6 +427,7 @@ private:
+     RetCodeHrpService ProfilerServicePopulateFiles(const HrpServiceDirInfo& dirInfo,
+         uint32_t firstFileIndex, std::vector<HrpServiceFileInfo>& outFiles) override;
+     bool ProfilerIsSecureScreen() override;
++    pid_t GetRemotePid() const override { return remotePid_; }
+ 
+     pid_t remotePid_;
+     sptr<RSRenderServiceAgent> renderServiceAgent_;
+diff --git a/rosen/modules/render_service/main/render_server/transaction/zidl/rs_client_to_service_connection_stub.cpp b/rosen/modules/render_service/main/render_server/transaction/zidl/rs_client_to_service_connection_stub.cpp
+index fecd364..5757bba 100644
+--- a/rosen/modules/render_service/main/render_server/transaction/zidl/rs_client_to_service_connection_stub.cpp
++++ b/rosen/modules/render_service/main/render_server/transaction/zidl/rs_client_to_service_connection_stub.cpp
+@@ -334,6 +334,9 @@ int RSClientToServiceConnectionStub::OnRemoteRequest(
+     RS_PROFILER_ON_REMOTE_REQUEST(this, code, data, reply, option);
+     AshmemFdContainer::SetIsUnmarshalThread(false);
+     pid_t callingPid = GetCallingPid();
++    if (callingPid == 0) {
++        callingPid = GetRemotePid();
++    }
+     RSMarshallingHelper::SetCallingPid(callingPid);
+     auto tid = gettid();
+     {
+diff --git a/rosen/modules/render_service/main/render_server/transaction/zidl/rs_client_to_service_connection_stub.h b/rosen/modules/render_service/main/render_server/transaction/zidl/rs_client_to_service_connection_stub.h
+index 07caac6..7b5ea9e 100644
+--- a/rosen/modules/render_service/main/render_server/transaction/zidl/rs_client_to_service_connection_stub.h
++++ b/rosen/modules/render_service/main/render_server/transaction/zidl/rs_client_to_service_connection_stub.h
+@@ -40,6 +40,7 @@ public:
+ 
+ private:
+     static const RSInterfaceCodeSecurityManager securityManager_;
++    virtual pid_t GetRemotePid() const { return 0; }
+ 
+     bool ReadDataBaseRs(DataBaseRs& info, MessageParcel& data);
+     bool ReadAppInfo(AppInfo& info, MessageParcel& data);
+-- 
+2.51.2
+
