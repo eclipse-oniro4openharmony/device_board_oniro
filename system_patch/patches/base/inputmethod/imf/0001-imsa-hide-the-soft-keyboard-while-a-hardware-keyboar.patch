@@ -1,0 +1,253 @@
+From 18797024ed0558ffcf61fbe238994a437b6b1322 Mon Sep 17 00:00:00 2001
+From: Francesco Pham <francesco.pham1@h-partners.com>
+Date: Thu, 24 Dec 2026 15:25:15 +0000
+Subject: [PATCH] imsa: hide the soft keyboard while a hardware keyboard is
+ connected
+
+Track external alphabetic keyboards (USB and Bluetooth). While one is
+connected the soft keyboard is not shown, and connecting one hides it.
+Built-in buses do not count: an emulator always reports a keyboard
+there.
+
+Change-Id: I46e05bfabc8d24eab75e0b5dcc71252697968373
+Signed-off-by: Francesco Pham <francesco.pham1@h-partners.com>
+---
+ services/adapter/keyboard/BUILD.gn            |   1 +
+ .../include/hardware_keyboard_monitor.h       |  38 +++++++
+ .../src/hardware_keyboard_monitor.cpp         | 104 ++++++++++++++++++
+ services/src/input_method_system_ability.cpp  |  10 ++
+ services/src/peruser_session.cpp              |   8 ++
+ 5 files changed, 161 insertions(+)
+ create mode 100644 services/adapter/keyboard/include/hardware_keyboard_monitor.h
+ create mode 100644 services/adapter/keyboard/src/hardware_keyboard_monitor.cpp
+
+diff --git a/services/adapter/keyboard/BUILD.gn b/services/adapter/keyboard/BUILD.gn
+index af368f6..5555072 100644
+--- a/services/adapter/keyboard/BUILD.gn
++++ b/services/adapter/keyboard/BUILD.gn
+@@ -32,6 +32,7 @@ ohos_static_library("keboard_event_static") {
+   sources = [
+     "src/combination_key.cpp",
+     "src/input_event_callback.cpp",
++    "src/hardware_keyboard_monitor.cpp",
+     "src/keyboard_event.cpp",
+   ]
+ 
+diff --git a/services/adapter/keyboard/include/hardware_keyboard_monitor.h b/services/adapter/keyboard/include/hardware_keyboard_monitor.h
+new file mode 100644
+index 0000000..49fe775
+--- /dev/null
++++ b/services/adapter/keyboard/include/hardware_keyboard_monitor.h
+@@ -0,0 +1,38 @@
++/*
++ * Copyright (c) 2026 Eclipse Oniro for OpenHarmony contributors.
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#ifndef IMF_HARDWARE_KEYBOARD_MONITOR_H
++#define IMF_HARDWARE_KEYBOARD_MONITOR_H
++
++#include <functional>
++#include <memory>
++#include <mutex>
++#include <set>
++#include <string>
++
++#include "i_input_device_listener.h"
++
++namespace OHOS {
++namespace MiscServices {
++// Tracks external (USB or Bluetooth) alphabetic keyboards, so that the soft keyboard
++// stays hidden while one is connected.
++class HardwareKeyboardMonitor : public MMI::IInputDeviceListener {
++public:
++    static std::shared_ptr<HardwareKeyboardMonitor> GetInstance();
++    // Needs the multimodal input service; safe to call again after that service restarts.
++    int32_t Start(std::function<void()> onFirstKeyboard);
++    bool IsConnected();
++    void OnDeviceAdded(int32_t deviceId, const std::string &type) override;
++    void OnDeviceRemoved(int32_t deviceId, const std::string &type) override;
++
++private:
++    static bool IsExternalKeyboard(int32_t deviceId);
++    std::mutex mutex_;
++    std::set<int32_t> keyboardIds_;
++    std::function<void()> onFirstKeyboard_;
++};
++} // namespace MiscServices
++} // namespace OHOS
++#endif // IMF_HARDWARE_KEYBOARD_MONITOR_H
+diff --git a/services/adapter/keyboard/src/hardware_keyboard_monitor.cpp b/services/adapter/keyboard/src/hardware_keyboard_monitor.cpp
+new file mode 100644
+index 0000000..b3ad90b
+--- /dev/null
++++ b/services/adapter/keyboard/src/hardware_keyboard_monitor.cpp
+@@ -0,0 +1,104 @@
++/*
++ * Copyright (c) 2026 Eclipse Oniro for OpenHarmony contributors.
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#include "hardware_keyboard_monitor.h"
++
++#include <linux/input.h>
++#include <vector>
++
++#include "global.h"
++#include "input_device.h"
++#include "input_manager.h"
++
++namespace OHOS {
++namespace MiscServices {
++using namespace MMI;
++
++std::shared_ptr<HardwareKeyboardMonitor> HardwareKeyboardMonitor::GetInstance()
++{
++    static auto instance = std::make_shared<HardwareKeyboardMonitor>();
++    return instance;
++}
++
++int32_t HardwareKeyboardMonitor::Start(std::function<void()> onFirstKeyboard)
++{
++    auto manager = InputManager::GetInstance();
++    if (manager == nullptr) {
++        return ErrorCode::ERROR_NULL_POINTER;
++    }
++    {
++        std::lock_guard<std::mutex> lock(mutex_);
++        keyboardIds_.clear();
++        onFirstKeyboard_ = std::move(onFirstKeyboard);
++    }
++    // Listen before scanning, so that a keyboard connected in between is not missed.
++    int32_t ret = manager->RegisterDevListener("change", GetInstance());
++    if (ret != ErrorCode::NO_ERROR) {
++        IMSA_HILOGE("register device listener failed: %{public}d!", ret);
++        return ret;
++    }
++    std::vector<int32_t> ids;
++    ret = manager->GetDeviceIds([&ids](std::vector<int32_t> &deviceIds) { ids = deviceIds; });
++    for (int32_t id : ids) {
++        OnDeviceAdded(id, "");
++    }
++    return ret;
++}
++
++bool HardwareKeyboardMonitor::IsConnected()
++{
++    std::lock_guard<std::mutex> lock(mutex_);
++    return !keyboardIds_.empty();
++}
++
++void HardwareKeyboardMonitor::OnDeviceAdded(int32_t deviceId, const std::string &type)
++{
++    if (!IsExternalKeyboard(deviceId)) {
++        return;
++    }
++    std::function<void()> onFirstKeyboard;
++    {
++        std::lock_guard<std::mutex> lock(mutex_);
++        if (keyboardIds_.empty()) {
++            onFirstKeyboard = onFirstKeyboard_;
++        }
++        keyboardIds_.insert(deviceId);
++    }
++    IMSA_HILOGI("hardware keyboard %{public}d connected.", deviceId);
++    if (onFirstKeyboard) {
++        onFirstKeyboard();
++    }
++}
++
++void HardwareKeyboardMonitor::OnDeviceRemoved(int32_t deviceId, const std::string &type)
++{
++    std::lock_guard<std::mutex> lock(mutex_);
++    if (keyboardIds_.erase(deviceId) > 0) {
++        IMSA_HILOGI("hardware keyboard %{public}d disconnected.", deviceId);
++    }
++}
++
++bool HardwareKeyboardMonitor::IsExternalKeyboard(int32_t deviceId)
++{
++    auto manager = InputManager::GetInstance();
++    if (manager == nullptr) {
++        return false;
++    }
++    int32_t keyboardType = KEYBOARD_TYPE_NONE;
++    manager->GetKeyboardType(deviceId, [&keyboardType](int32_t result) { keyboardType = result; });
++    if (keyboardType != KEYBOARD_TYPE_ALPHABETICKEYBOARD) {
++        return false;
++    }
++    // Built-in buses are left out: an emulator always reports a keyboard there.
++    int32_t bus = 0;
++    manager->GetDevice(deviceId, [&bus](std::shared_ptr<InputDevice> device) {
++        if (device != nullptr) {
++            bus = device->GetBus();
++        }
++    });
++    return bus == BUS_USB || bus == BUS_BLUETOOTH;
++}
++} // namespace MiscServices
++} // namespace OHOS
+diff --git a/services/src/input_method_system_ability.cpp b/services/src/input_method_system_ability.cpp
+index 605c337..5b9bf45 100644
+--- a/services/src/input_method_system_ability.cpp
++++ b/services/src/input_method_system_ability.cpp
+@@ -28,6 +28,7 @@
+ #endif
+ #include "display_adapter.h"
+ #include "full_ime_info_manager.h"
++#include "hardware_keyboard_monitor.h"
+ #include "im_common_event_manager.h"
+ #include "ime_enabled_info_manager.h"
+ #include "ime_event_listener_manager.h"
+@@ -2600,6 +2601,15 @@ int32_t InputMethodSystemAbility::InitKeyEventMonitor()
+                 IMSA_HILOGE("SubscribeKeyboardEvent add monitor: failed after %{public}d attempts.", MAX_RETRIES);
+             }
+         }
++        auto hideSoftKeyboard = []() {
++            auto userId = OsAccountAdapter::GetForegroundOsAccountLocalId();
++            auto session = UserSessionManager::GetInstance().GetUserSession(userId);
++            if (session != nullptr) {
++                session->OnHideCurrentInput(ImfCommonConst::DEFAULT_DISPLAY_GROUP_ID);
++            }
++        };
++        int32_t ret = HardwareKeyboardMonitor::GetInstance()->Start(hideSoftKeyboard);
++        IMSA_HILOGI("start hardware keyboard monitor, ret: %{public}d.", ret);
+     };
+     auto imCommonEventManager = ImCommonEventManager::GetInstance();
+     if (imCommonEventManager == nullptr) {
+diff --git a/services/src/peruser_session.cpp b/services/src/peruser_session.cpp
+index a8061ca..560698f 100644
+--- a/services/src/peruser_session.cpp
++++ b/services/src/peruser_session.cpp
+@@ -22,6 +22,7 @@
+ #include "ability_manager_client.h"
+ #include "app_mgr_adapter.h"
+ #include "full_ime_info_manager.h"
++#include "hardware_keyboard_monitor.h"
+ #include "identity_checker_impl.h"
+ #include "im_common_event_manager.h"
+ #include "ime_enabled_info_manager.h"
+@@ -166,6 +167,10 @@ int32_t PerUserSession::ShowKeyboard(const sptr<IInputClient> &currentClient,
+         IMSA_HILOGE("%{public}d ime is not exist!", clientInfo->pid);
+         return ErrorCode::ERROR_IME_NOT_STARTED;
+     }
++    if (HardwareKeyboardMonitor::GetInstance()->IsConnected()) {
++        IMSA_HILOGI("hardware keyboard connected, soft keyboard stays hidden.");
++        return ErrorCode::NO_ERROR;
++    }
+     auto ret = RequestIme(data, RequestType::REQUEST_SHOW,
+         [&data, requestKeyboardReason] { return data->core->ShowKeyboard(requestKeyboardReason); });
+     if (ret != ErrorCode::NO_ERROR) {
+@@ -671,6 +676,9 @@ bool PerUserSession::IsShowSameRealImeInMainDisplayInMultiGroup(
+ int32_t PerUserSession::OnStartInput(
+     InputClientInfo &inputClientInfo, std::vector<sptr<IRemoteObject>> &agents, std::vector<BindImeInfo> &imeInfos)
+ {
++    if (HardwareKeyboardMonitor::GetInstance()->IsConnected()) {
++        inputClientInfo.isShowKeyboard = false;
++    }
+     IMSA_HILOGD("start input with keyboard[%{public}d].", inputClientInfo.isShowKeyboard);
+     auto data = GetReadyImeDataToBind(inputClientInfo.config.inputAttribute.editorDisplayId);
+     if (data == nullptr || data->agent == nullptr) {
+-- 
+2.50.1
+
