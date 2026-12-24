@@ -1,0 +1,35 @@
+From f9b3281118ba4f8da4cb104e6f0fb27b9e4e969b Mon Sep 17 00:00:00 2001
+From: Francesco Pham <francesco.pham1@h-partners.com>
+Date: Thu, 24 Dec 2026 15:25:14 +0000
+Subject: [PATCH 2/4] classic: keep the last UUID of a paired device
+
+ConvertStringToUuid stopped at the last separator before it had read the
+UUID in front of it, so every load of the paired devices lost one
+service.
+
+Change-Id: I4500e3ceaa381265e57fcc7514f2edbdac8e9990
+Signed-off-by: Francesco Pham <francesco.pham1@h-partners.com>
+---
+ services/bluetooth/service/src/classic/classic_utils.cpp | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/services/bluetooth/service/src/classic/classic_utils.cpp b/services/bluetooth/service/src/classic/classic_utils.cpp
+index 241f65cd..bb890848 100644
+--- a/services/bluetooth/service/src/classic/classic_utils.cpp
++++ b/services/bluetooth/service/src/classic/classic_utils.cpp
+@@ -75,9 +75,10 @@ std::vector<Uuid> ClassicUtils::ConvertStringToUuid(const std::string &value)
+         return uuids;
+     }
+ 
++    // Every UUID is followed by a comma, the last one too (see ConvertUuidToString).
+     size_t index = value.find(',', 0);
+-    int startPos = 0;
+-    while (index != (value.length() - 1)) {
++    size_t startPos = 0;
++    while (index != std::string::npos) {
+         std::string uuidStr = value.substr(startPos, (index - startPos));
+         Uuid uuid = Uuid::ConvertFromString(uuidStr);
+         uuids.push_back(uuid);
+-- 
+2.50.1
+

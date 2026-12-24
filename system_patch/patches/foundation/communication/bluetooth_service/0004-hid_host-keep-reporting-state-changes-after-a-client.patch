@@ -1,0 +1,42 @@
+From 48693e57b04a2af4e302d6393b24cf1a4dafd5fd Mon Sep 17 00:00:00 2001
+From: Francesco Pham <francesco.pham1@h-partners.com>
+Date: Thu, 24 Dec 2026 15:25:14 +0000
+Subject: [PATCH 4/4] hid_host: keep reporting state changes after a client
+ leaves
+
+DeregisterObserver also removed the server's own observer from the
+profile service. Once any client had gone, such as the pairing dialog,
+nobody was told about connections any more: Settings showed "Connecting"
+and then a failure for a keyboard that worked.
+
+Change-Id: I3454e664bb5e090c7c194073cf70b3ebb3a511c5
+Signed-off-by: Francesco Pham <francesco.pham1@h-partners.com>
+---
+ .../server/src/bluetooth_hid_host_server.cpp          | 11 +----------
+ 1 file changed, 1 insertion(+), 10 deletions(-)
+
+diff --git a/services/bluetooth/server/src/bluetooth_hid_host_server.cpp b/services/bluetooth/server/src/bluetooth_hid_host_server.cpp
+index 0964080c..d5ca7126 100644
+--- a/services/bluetooth/server/src/bluetooth_hid_host_server.cpp
++++ b/services/bluetooth/server/src/bluetooth_hid_host_server.cpp
+@@ -173,16 +173,7 @@ ErrCode BluetoothHidHostServer::DeregisterObserver(const sptr<IBluetoothHidHostO
+             }
+         }
+     }
+-    if (pimpl->observerImp_ == nullptr) {
+-        HILOGE("pimpl->observerImp_ is null");
+-        return ERR_NO_INIT;
+-    }
+-    if (pimpl->hidHostService_ == nullptr) {
+-        HILOGE("pimpl->hidHostService_ is null");
+-        return ERR_NO_INIT;
+-    } else {
+-        pimpl->hidHostService_->DeregisterObserver(*pimpl->observerImp_.get());
+-    }
++    // observerImp_ stays registered with the service: it serves every remaining client.
+     return ERR_OK;
+ }
+ 
+-- 
+2.50.1
+

@@ -1,0 +1,30 @@
+From f2a590cd82f709d7f34acdc7bf233ade055f24a2 Mon Sep 17 00:00:00 2001
+From: Francesco Pham <francesco.pham1@h-partners.com>
+Date: Thu, 24 Dec 2026 15:25:14 +0000
+Subject: [PATCH 3/4] init: give bluetooth_service access to /dev/uhid
+
+The HID host feeds the reports of keyboards and mice to the kernel
+through /dev/uhid (0660 uhid:uhid).
+
+Change-Id: I283d733c903133675aa73c621371c033c76ac18b
+Signed-off-by: Francesco Pham <francesco.pham1@h-partners.com>
+---
+ services/bluetooth/etc/init/bluetooth_service.cfg | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/services/bluetooth/etc/init/bluetooth_service.cfg b/services/bluetooth/etc/init/bluetooth_service.cfg
+index afbac0f3..71454c45 100644
+--- a/services/bluetooth/etc/init/bluetooth_service.cfg
++++ b/services/bluetooth/etc/init/bluetooth_service.cfg
+@@ -15,7 +15,7 @@
+             "name" : "bluetooth_service",
+             "path" : ["/system/bin/sa_main", "/system/profile/bluetooth_service.json"],
+             "uid" : "bluetooth",
+-            "gid" : ["bluetooth", "shell"],
++            "gid" : ["bluetooth", "shell", "uhid"],
+             "caps" : ["CAP_NET_ADMIN"],
+             "secon" : "u:r:bluetooth_service:s0",
+             "permission" : [
+-- 
+2.50.1
+

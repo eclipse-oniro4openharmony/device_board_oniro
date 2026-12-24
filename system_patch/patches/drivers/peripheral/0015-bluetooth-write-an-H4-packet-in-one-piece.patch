@@ -1,0 +1,66 @@
+From 5e53092935cf3257b2f3b94555980cd641d7e71d Mon Sep 17 00:00:00 2001
+From: Francesco Pham <francesco.pham1@h-partners.com>
+Date: Thu, 24 Dec 2026 15:25:15 +0000
+Subject: [PATCH] bluetooth: write an H4 packet in one piece
+
+The type octet and the packet went to the driver in two writes. The
+MediaTek connac1x driver (/dev/stpbt) sends every write to the controller
+as a frame of its own, and its firmware hung on the split packet, which
+took WiFi down too. Seen on the Volla Tablet (mt6789).
+
+Change-Id: I64908947612e13634e6ff44c4a5b172bad062a1d
+Signed-off-by: Francesco Pham <francesco.pham1@h-partners.com>
+---
+ .../hci/hdi_service/implement/h4_protocol.cpp | 34 ++++++++++---------
+ 1 file changed, 18 insertions(+), 16 deletions(-)
+
+diff --git a/bluetooth/hci/hdi_service/implement/h4_protocol.cpp b/bluetooth/hci/hdi_service/implement/h4_protocol.cpp
+index 590f6ea39..f1afc9ce8 100644
+--- a/bluetooth/hci/hdi_service/implement/h4_protocol.cpp
++++ b/bluetooth/hci/hdi_service/implement/h4_protocol.cpp
+@@ -62,24 +62,26 @@ ssize_t H4Protocol::SendPacket(HciPacketType packetType, const std::vector<uint8
+ {
+     HITRACE_METER_FMT(HITRACE_TAG_HDF, "SendPacket=%d", packetType);
+     SetRTSchedule();
+-    uint8_t type = packetType;
+-    ssize_t writtenNumber = 0;
+-
+-    ssize_t ret = Write(hciFd_, &type, sizeof(type));
+-    if (ret != sizeof(type)) {
+-        return 0;
+-    } else {
+-        do {
+-            ret = Write(hciFd_, packetData.data() + writtenNumber, packetData.size() - writtenNumber);
+-            if (ret > 0) {
+-                writtenNumber += ret;
+-            } else if (ret < 0) {
+-                return ret;
+-            }
+-        } while (static_cast<size_t>(writtenNumber) != packetData.size());
++    /*
++     * Hand the driver the type octet and the packet in one write. Some drivers
++     * (MediaTek /dev/stpbt) send every write to the controller as a frame of its
++     * own, and controller firmware can hang on an H4 packet that is split.
++     */
++    std::vector<uint8_t> h4Packet;
++    h4Packet.reserve(sizeof(uint8_t) + packetData.size());
++    h4Packet.push_back(static_cast<uint8_t>(packetType));
++    h4Packet.insert(h4Packet.end(), packetData.begin(), packetData.end());
++
++    size_t written = 0;
++    while (written < h4Packet.size()) {
++        ssize_t ret = Write(hciFd_, h4Packet.data() + written, h4Packet.size() - written);
++        if (ret < 0) {
++            return written == 0 ? 0 : ret;
++        }
++        written += static_cast<size_t>(ret);
+     }
+ 
+-    return writtenNumber;
++    return static_cast<ssize_t>(packetData.size());
+ }
+ 
+ void H4Protocol::ReadData(int fd)
+-- 
+2.50.1
+
