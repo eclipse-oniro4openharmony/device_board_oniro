@@ -547,14 +547,8 @@ static int bt_addr_usable(const unsigned char *a)
     return !zero && !ones && !(a[0] & 0x01);
 }
 
-static void nv_export_bt_addr(dev_t devno, int loop_index)
+static void nv_export_bt_addr(const char *devp)
 {
-    char devp[64];
-    snprintf(devp, sizeof devp, "/dev/loop%d", loop_index);
-    if (mknod_min(devp, S_IFBLK | 0600, devno) < 0) {
-        logmsg("bt: mknod %s: %s", devp, strerror(errno));
-        return;
-    }
     if (mkdir(BT_ADDR_PEEK, 0700) < 0 && errno != EEXIST) {
         logmsg("bt: mkdir %s: %s", BT_ADDR_PEEK, strerror(errno));
         return;
@@ -624,6 +618,17 @@ static void nv_export_bt_addr(dev_t devno, int loop_index)
            text, text + 15, BT_ADDR_FILE);
 }
 
+static void nv_export_bt_addr_loop(dev_t devno, int loop_index)
+{
+    char devp[64];
+    snprintf(devp, sizeof devp, "/dev/loop%d", loop_index);
+    if (mknod_min(devp, S_IFBLK | 0600, devno) < 0) {
+        logmsg("bt: mknod %s: %s", devp, strerror(errno));
+        return;
+    }
+    nv_export_bt_addr(devp);
+}
+
 /* Parent side, before clone(2): seed the images if needed and bind them to
  * loop devices.  Everything here needs the OHOS namespace (/data,
  * /dev/loop-control, /system/bin/mke2fs), which the child loses at the
@@ -646,6 +651,11 @@ static void nv_prepare(void)
     } else {
         logmsg("nv: hardware '%s' has no modem NV mount table — skipped",
                hw[0] ? hw : "?");
+        /* The other MediaTek devices (mt6789) still keep the factory
+         * address in nvdata: peek at the partition itself, read-only. */
+        char blk[PATH_MAX];
+        if (nv_block_path("nvdata", blk, sizeof blk) == 0)
+            nv_export_bt_addr(blk);
         return;
     }
 
@@ -697,7 +707,7 @@ static void nv_prepare(void)
                major(devno), minor(devno), np->mnt);
 
         if (strcmp(np->part, "nvdata") == 0)
-            nv_export_bt_addr(devno, index);
+            nv_export_bt_addr_loop(devno, index);
 
         if (np->host_mount) {
             /* Same flags and options as nv_attach() uses in the guest: both
