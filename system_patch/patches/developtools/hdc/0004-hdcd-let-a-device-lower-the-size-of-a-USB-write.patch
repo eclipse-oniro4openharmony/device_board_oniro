@@ -1,0 +1,39 @@
+From 68d8204fdafaeb555996fca2aea8b3a7f5032411 Mon Sep 17 00:00:00 2001
+From: Francesco Pham <francesco.pham1@h-partners.com>
+Date: Mon, 28 Dec 2026 21:12:27 +0000
+Subject: [PATCH] hdcd: let a device lower the size of a USB write
+
+The USB device controller of the Qualcomm 4.9 kernels (ci13xxx_udc) refuses an IN request above 16 KB, so receiving a file hung. const.hdc.usb_write_max, in bytes, lowers the limit for such a device.
+
+Change-Id: I2b2e3d3bee544ee43dd3e9432dbaa69fcd3570d9
+Signed-off-by: Francesco Pham <francesco.pham1@h-partners.com>
+---
+ src/daemon/daemon_usb.cpp | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/src/daemon/daemon_usb.cpp b/src/daemon/daemon_usb.cpp
+index 25852b23..35c713fc 100644
+--- a/src/daemon/daemon_usb.cpp
++++ b/src/daemon/daemon_usb.cpp
+@@ -315,7 +315,17 @@ int HdcDaemonUSB::SendUSBIOSync(HSession hSession, HUSB hMainUSB, const uint8_t
+     // packet never completes. Cap each write() at the 61KB "stable" size
+     // so every write is satisfiable; bigger hdc packets still go through
+     // across multiple writes via the existing offset-resume loop below.
+-    const int usbWriteCap = Base::GetUsbffsBulkSizeStable();
++    // Some USB device controllers take even less: ci13xxx_udc of the Qualcomm
++    // 4.9 kernels refuses an IN request above 16KB. const.hdc.usb_write_max
++    // (bytes) lowers the cap for such a device.
++#ifdef UPDATER_MODE
++    // The updater has a system_depend.cpp of its own, without GetDevUint().
++    static const int deviceWriteCap = 0;
++#else
++    static const int deviceWriteCap = static_cast<int>(SystemDepend::GetDevUint("const.hdc.usb_write_max", 0));
++#endif
++    const int stableWriteCap = static_cast<int>(Base::GetUsbffsBulkSizeStable());
++    const int usbWriteCap = (deviceWriteCap > 0 && deviceWriteCap < stableWriteCap) ? deviceWriteCap : stableWriteCap;
+     StartTraceScope("HdcDaemonUSB::SendUSBIOSync");
+     while (modRunning && isAlive && !hSession->isDead) {
+         int wantWrite = length - offset;
+-- 
+2.50.1
+

@@ -1,0 +1,47 @@
+From 077a5546c54200e0b3eae740e2e81739b36258d3 Mon Sep 17 00:00:00 2001
+From: Francesco Pham <francesco.pham1@h-partners.com>
+Date: Mon, 28 Dec 2026 21:12:26 +0000
+Subject: [PATCH] Retry the device manager ever more rarely
+
+Without a device manager in the product, the data service asked for it twice a second for ever. Double the pause each time, up to ten minutes.
+
+Change-Id: Iedc09ccbaf9740201dd5ba8c92e5ca6f29bcc5fc
+Signed-off-by: Francesco Pham <francesco.pham1@h-partners.com>
+---
+ .../communicator/src/device_manager_adapter.cpp     | 13 +++++++++++--
+ 1 file changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/services/distributeddataservice/adapter/communicator/src/device_manager_adapter.cpp b/services/distributeddataservice/adapter/communicator/src/device_manager_adapter.cpp
+index d710a19bf..5c969886e 100644
+--- a/services/distributeddataservice/adapter/communicator/src/device_manager_adapter.cpp
++++ b/services/distributeddataservice/adapter/communicator/src/device_manager_adapter.cpp
+@@ -16,6 +16,10 @@
+ #define LOG_TAG "DeviceManagerAdapter"
+ 
+ #include "device_manager_adapter.h"
++
++#include <algorithm>
++#include <atomic>
++
+ #include "device_manager.h"
+ #include "device_manager_callback.h"
+ #include "dm_device_info.h"
+@@ -219,8 +223,13 @@ std::function<void()> DeviceManagerAdapter::RegDevCallback()
+             InitDeviceInfo(false);
+             return;
+         }
+-        constexpr int32_t INTERVAL = 500;
+-        executors_->Schedule(std::chrono::milliseconds(INTERVAL), RegDevCallback());
++        // A product may have no device manager at all: retry ever more rarely, not twice a second for ever.
++        constexpr int32_t MIN_INTERVAL = 500;
++        constexpr int32_t MAX_INTERVAL = 10 * 60 * 1000;
++        static std::atomic<int32_t> interval { MIN_INTERVAL };
++        int32_t delay = interval.load();
++        interval.store(std::min(delay * 2, MAX_INTERVAL));
++        executors_->Schedule(std::chrono::milliseconds(delay), RegDevCallback());
+     };
+ }
+ 
+-- 
+2.50.1
+

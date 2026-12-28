@@ -1,0 +1,57 @@
+From 0154f16e00038cfd53b195ef3709421fb1c3fb1d Mon Sep 17 00:00:00 2001
+From: Francesco Pham <francesco.pham1@h-partners.com>
+Date: Mon, 28 Dec 2026 21:12:26 +0000
+Subject: [PATCH] Do not ask for a missing service on every boost
+
+In a product without the SocPerf service every client asked the system ability manager for it on every frame boost. Ask at most every 5 s.
+
+Change-Id: Ie326facaf1807a553b75a299372e905d7217f404
+Signed-off-by: Francesco Pham <francesco.pham1@h-partners.com>
+---
+ .../inner_api/socperf_client/src/socperf_client.cpp      | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/interfaces/inner_api/socperf_client/src/socperf_client.cpp b/interfaces/inner_api/socperf_client/src/socperf_client.cpp
+index 39638d2..b128e65 100644
+--- a/interfaces/inner_api/socperf_client/src/socperf_client.cpp
++++ b/interfaces/inner_api/socperf_client/src/socperf_client.cpp
+@@ -14,6 +14,7 @@
+  */
+ 
+ #include "socperf_client.h"
++#include <chrono>
+ #include <unistd.h>              // for getpid, gettid
+ #include "iservice_registry.h"
+ #include "isoc_perf.h"  // for ISocPerf
+@@ -22,6 +23,9 @@
+ 
+ namespace {
+     OHOS::sptr<OHOS::SOCPERF::ISocPerf> client = nullptr;
++    // Guarded by SocPerfClient::mutex_, like client
++    std::chrono::steady_clock::time_point g_nextCheckTime;
++    constexpr std::chrono::seconds CHECK_INTERVAL { 5 };
+ }
+ 
+ namespace OHOS {
+@@ -50,6 +54,10 @@ bool SocPerfClient::CheckClientValid()
+         return true;
+     }
+ 
++    // Products without the service would otherwise ask for it on every frame boost
++    if (std::chrono::steady_clock::now() < g_nextCheckTime) {
++        return false;
++    }
+     sptr<ISystemAbilityManager> samgr = SystemAbilityManagerClient::GetInstance().GetSystemAbilityManager();
+     if (!samgr) {
+         SOC_PERF_LOGE("Failed to get SystemAbilityManager.");
+@@ -59,6 +67,7 @@ bool SocPerfClient::CheckClientValid()
+     sptr<IRemoteObject> object = samgr->CheckSystemAbility(SOC_PERF_SERVICE_SA_ID);
+     if (!object) {
+         SOC_PERF_LOGE("Failed to get SystemAbility[1906].");
++        g_nextCheckTime = std::chrono::steady_clock::now() + CHECK_INTERVAL;
+         return false;
+     }
+ 
+-- 
+2.50.1
+

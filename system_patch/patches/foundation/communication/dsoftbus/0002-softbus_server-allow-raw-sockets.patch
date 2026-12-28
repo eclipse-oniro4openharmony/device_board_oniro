@@ -1,0 +1,28 @@
+From 0f5bf54ec303a3166dc5a521eb58c28684c2b411 Mon Sep 17 00:00:00 2001
+From: Francesco Pham <francesco.pham1@h-partners.com>
+Date: Mon, 28 Dec 2026 21:13:53 +0000
+Subject: [PATCH] softbus_server: allow raw sockets
+
+Kernels before 5.7 want CAP_NET_RAW for SO_BINDTODEVICE, which softbus uses to keep a connection on its network interface. Without it, a phone could not connect to a watch on such a kernel.
+
+Change-Id: Ia5591e1bdfe1b8a32743d463d7e5f130e7c866cb
+Signed-off-by: Francesco Pham <francesco.pham1@h-partners.com>
+---
+ core/frame/standard/init/src/softbus_server_musl.cfg | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/core/frame/standard/init/src/softbus_server_musl.cfg b/core/frame/standard/init/src/softbus_server_musl.cfg
+index 1fd4ab3..4996d42 100644
+--- a/core/frame/standard/init/src/softbus_server_musl.cfg
++++ b/core/frame/standard/init/src/softbus_server_musl.cfg
+@@ -13,6 +13,7 @@
+             "path" : ["/system/bin/sa_main", "/system/profile/softbus_server.json"],
+             "uid" : "dsoftbus",
+             "gid" : ["dsoftbus", "system", "shell", "netsys_socket"],
++            "caps" : ["NET_RAW"],
+             "secon" : "u:r:softbus_server:s0",
+             "permission" : [
+                 "ohos.permission.MANAGE_NEARLINK",
+-- 
+2.50.1
+

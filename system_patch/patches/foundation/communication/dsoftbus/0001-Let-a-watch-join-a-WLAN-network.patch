@@ -1,0 +1,31 @@
+From 0653d78a079b944771a74e094db74f413eb8a6a1 Mon Sep 17 00:00:00 2001
+From: Francesco Pham <francesco.pham1@h-partners.com>
+Date: Mon, 28 Dec 2026 21:12:26 +0000
+Subject: [PATCH] Let a watch join a WLAN network
+
+A watch was only meant to reach other devices through a phone over Bluetooth, so it never joined a network over WLAN. A watch with WLAN of its own now does, like any other device.
+
+Change-Id: I27bb619136b84b5c661f0797a9186b13ce1e2e1a
+Signed-off-by: Francesco Pham <francesco.pham1@h-partners.com>
+---
+ core/bus_center/lnn/net_buscenter/src/lnn_network_manager.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/core/bus_center/lnn/net_buscenter/src/lnn_network_manager.c b/core/bus_center/lnn/net_buscenter/src/lnn_network_manager.c
+index 0159828..e3e3961 100644
+--- a/core/bus_center/lnn/net_buscenter/src/lnn_network_manager.c
++++ b/core/bus_center/lnn/net_buscenter/src/lnn_network_manager.c
+@@ -957,8 +957,8 @@ bool LnnIsAutoNetWorkingEnabled(void)
+ {
+     int32_t localDevTypeId = 0;
+     bool isInitCheckSuc = IsLnnInitCheckSucceed(MONITOR_WIFI_NET);
+-    if (LnnGetLocalNumInfo(NUM_KEY_DEV_TYPE_ID, &localDevTypeId) == SOFTBUS_OK &&
+-        (localDevTypeId == TYPE_WATCH_ID || localDevTypeId == TYPE_GLASS_ID)) {
++    /* Oniro: a watch with WLAN joins the network like any other device, not only through the phone over Bluetooth. */
++    if (LnnGetLocalNumInfo(NUM_KEY_DEV_TYPE_ID, &localDevTypeId) == SOFTBUS_OK && localDevTypeId == TYPE_GLASS_ID) {
+         return false;
+     }
+     bool isConfigEnabled = false;
+-- 
+2.50.1
+

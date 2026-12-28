@@ -1,0 +1,31 @@
+From f449bdcbb703e4f3191c776765eb55ac0df4e014 Mon Sep 17 00:00:00 2001
+From: Francesco Pham <francesco.pham1@h-partners.com>
+Date: Mon, 28 Dec 2026 21:12:26 +0000
+Subject: [PATCH] Publish a watch that is on a WLAN network
+
+A watch was never published, so a phone could not find it to pair.
+
+Change-Id: Ie81f78175c59e34a1aa6786fb1ef4b635fa5b18b
+Signed-off-by: Francesco Pham <francesco.pham1@h-partners.com>
+---
+ services/service/src/softbus/softbus_publish.cpp | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/services/service/src/softbus/softbus_publish.cpp b/services/service/src/softbus/softbus_publish.cpp
+index 30a89ef..5d413b2 100644
+--- a/services/service/src/softbus/softbus_publish.cpp
++++ b/services/service/src/softbus/softbus_publish.cpp
+@@ -56,8 +56,8 @@ void PublishCommonEventCallback(int32_t bluetoothState, int32_t wifiState, int32
+     SoftbusCache::GetInstance().GetLocalDeviceInfo(info);
+     LOGI("start, bleState: %{public}d, wifiState: %{public}d, screenState: %{public}d"
+          ", deviceType: %{public}d", bluetoothState, wifiState, screenState, static_cast<int32_t>(info.deviceTypeId));
+-    if (info.deviceTypeId == DmDeviceType::DEVICE_TYPE_WATCH ||
+-        info.deviceTypeId == DmDeviceType::DEVICE_TYPE_GLASSES) {
++    /* Oniro: a watch with WLAN can be found by a phone, so it is published like any other device. */
++    if (info.deviceTypeId == DmDeviceType::DEVICE_TYPE_GLASSES) {
+         LOGE("deviceType: %{public}d, not publish", static_cast<int32_t>(info.deviceTypeId));
+         return;
+     }
+-- 
+2.50.1
+

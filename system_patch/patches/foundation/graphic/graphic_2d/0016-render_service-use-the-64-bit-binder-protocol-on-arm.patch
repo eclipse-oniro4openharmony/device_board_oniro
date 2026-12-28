@@ -1,0 +1,51 @@
+From 6f2990dcd11fbca25cffe630fe30e4fe3d064ba2 Mon Sep 17 00:00:00 2001
+From: Francesco Pham <francesco.pham1@h-partners.com>
+Date: Mon, 28 Dec 2026 21:12:27 +0000
+Subject: [PATCH] render_service: use the 64-bit binder protocol on arm
+
+Some dependencies export -DBINDER_IPC_32BIT on arm, but Parcel, the IPC core and the kernel use the 64-bit protocol. The offsets of the objects in a parcel were misread.
+
+Change-Id: I9aeee32ae91ae364233bb698636d20d34b9976b8
+Signed-off-by: Francesco Pham <francesco.pham1@h-partners.com>
+---
+ rosen/modules/render_service/BUILD.gn      | 6 ++++++
+ rosen/modules/render_service_base/BUILD.gn | 6 ++++++
+ 2 files changed, 12 insertions(+)
+
+diff --git a/rosen/modules/render_service/BUILD.gn b/rosen/modules/render_service/BUILD.gn
+index 470afa74cf..5da3e496aa 100644
+--- a/rosen/modules/render_service/BUILD.gn
++++ b/rosen/modules/render_service/BUILD.gn
+@@ -96,6 +96,12 @@ ohos_shared_library("librender_service") {
+   }
+   defines += gpu_defines
+   defines += [ "MODULE_RS" ]
++  # Some dependencies export -DBINDER_IPC_32BIT on arm, but Parcel (c_utils), the
++  # IPC core and the kernel all use the 64-bit binder protocol. With the macro,
++  # binder_size_t is 32 bits here and the parcel object offsets are misread.
++  if (target_cpu == "arm") {
++    cflags_cc = [ "-UBINDER_IPC_32BIT" ]
++  }
+   cflags = [ "-DIMAGE_COLORSPACE_FLAG" ]
+   if (is_ohos && is_clang && (target_cpu == "arm" || target_cpu == "arm64")) {
+     defines += [ "IS_OHOS" ]
+diff --git a/rosen/modules/render_service_base/BUILD.gn b/rosen/modules/render_service_base/BUILD.gn
+index 9f22ed9842..d85158302f 100644
+--- a/rosen/modules/render_service_base/BUILD.gn
++++ b/rosen/modules/render_service_base/BUILD.gn
+@@ -625,6 +625,12 @@ ohos_source_set("render_service_base_src") {
+     "-std=c++17",
+     "-fvisibility-inlines-hidden",
+   ]
++  # Some dependencies export -DBINDER_IPC_32BIT on arm, but Parcel (c_utils), the
++  # IPC core and the kernel all use the 64-bit binder protocol. With the macro,
++  # binder_size_t is 32 bits here and the parcel object offsets are misread.
++  if (target_cpu == "arm") {
++    cflags_cc += [ "-UBINDER_IPC_32BIT" ]
++  }
+ 
+   public_configs = [ ":export_config" ]
+ 
+-- 
+2.50.1
+
