@@ -1,0 +1,7 @@
+# Copyright (c) 2026 Eclipse Oniro for OpenHarmony contributors.
+# SPDX-License-Identifier: Apache-2.0
+#
+# The 32-bit ARM Oniro Watch Emulator board (arm userspace, arm64 kernel). Everything but this board stub lives in
+# device/board/oniro/emulator, shared with the other emulators.
+
+import("//device/board/oniro/emulator/device.gni")

@@ -1,0 +1,11 @@
+# Appended to emulator_arm64_defconfig for a 32-bit userspace (target_cpu arm).
+CONFIG_COMPAT=y
+CONFIG_ARMV8_DEPRECATED=y
+CONFIG_SWP_EMULATION=y
+CONFIG_CP15_BARRIER_EMULATION=y
+CONFIG_SETEND_EMULATION=y
+# Small-memory watches swap to compressed RAM.
+CONFIG_ZSMALLOC=y
+CONFIG_CRYPTO_LZ4=y
+CONFIG_ZRAM=y
+CONFIG_ZRAM_DEF_COMP_LZ4=y

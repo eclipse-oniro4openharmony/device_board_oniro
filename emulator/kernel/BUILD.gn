@@ -8,9 +8,13 @@ kernel_build_script_dir = "//device/board/$product_company/emulator/kernel"
 kernel_source_dir = "//kernel/linux/linux-6.6"
 
 kernel_image = ""
+# A 32-bit product runs its arm userspace on the arm64 kernel (CONFIG_COMPAT),
+# as rk3568 does.
+kernel_config_cpu = target_cpu
 if (target_cpu == "arm") {
-  kernel_image = "zImage"
-} else if (target_cpu == "arm64") {
+  kernel_config_cpu = "arm64"
+}
+if (target_cpu == "arm" || target_cpu == "arm64") {
   kernel_image = "Image"
 } else if (target_cpu == "riscv64") {
   kernel_image = "Image"
@@ -25,7 +29,8 @@ action("kernel") {
   # Everything else build_kernel.sh consumes, so that changing the config, a
   # patch or the launcher rebuilds the kernel and re-copies the launcher.
   inputs = [
-    "emulator_${target_cpu}_defconfig",
+    "emulator_${kernel_config_cpu}_defconfig",
+    "emulator_arm_compat.fragment",
     "run.sh",
     "run.bat",
     "watch.html",

@@ -33,7 +33,8 @@ case "${TARGET_CPU}" in
     KERNEL_ARCH=x86
     KERNEL_IMAGE=bzImage
     ;;
-  arm64)
+  arm|arm64)
+    # 32-bit userspace (arm) runs on the arm64 kernel.
     KERNEL_ARCH=arm64
     KERNEL_IMAGE=Image
     ;;
@@ -42,7 +43,7 @@ case "${TARGET_CPU}" in
     exit 1
     ;;
 esac
-DEFCONFIG_FILE=emulator_${TARGET_CPU}_defconfig
+DEFCONFIG_FILE=emulator_${TARGET_CPU/%arm/arm64}_defconfig
 
 pushd ${ROOT_DIR}/kernel/linux/${KERNEL_VERSION}
 OUT_PKG_DIR=${ROOT_DIR}/out/${PRODUCT_NAME}/packages/phone/images
@@ -158,6 +159,9 @@ fi
 
 #config
 cp -rf ${KERNEL_CONFIG_FILE} ${KERNEL_SRC_TMP_PATH}/arch/${KERNEL_ARCH}/configs/${DEFCONFIG_FILE}
+if [ "${TARGET_CPU}" = arm ]; then
+    cat ${BUILD_SCRIPT_PATH}/kernel/emulator_arm_compat.fragment >> ${KERNEL_SRC_TMP_PATH}/arch/${KERNEL_ARCH}/configs/${DEFCONFIG_FILE}
+fi
 
 CLANG_HOST_TOOLCHAIN=${ROOT_DIR}/prebuilts/clang/ohos/linux-x86_64/llvm/bin
 export PATH=${CLANG_HOST_TOOLCHAIN}/:$PATH
