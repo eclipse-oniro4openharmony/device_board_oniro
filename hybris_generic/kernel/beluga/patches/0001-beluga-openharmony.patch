@@ -1,0 +1,804 @@
+diff --git a/arch/arm/boot/dts/oppo/sdw3100-msm8909w-oppo-common.dtsi b/arch/arm/boot/dts/oppo/sdw3100-msm8909w-oppo-common.dtsi
+index ea140885..0b01d6dd 100644
+--- a/arch/arm/boot/dts/oppo/sdw3100-msm8909w-oppo-common.dtsi
++++ b/arch/arm/boot/dts/oppo/sdw3100-msm8909w-oppo-common.dtsi
+@@ -276,7 +276,7 @@
+ &pm660_pon {
+ 	qcom,s3-src ="kpdpwr";
+ 	qcom,pon_1 {
+-		linux,code = <750>; /* KEY_STEM_1 */
++		linux,code = <172>; /* KEY_HOMEPAGE: opens the app list in OpenHarmony (was KEY_STEM_1, 750) */
+ 	};
+ 	/delete-node/ qcom,pon_2;
+ };
+diff --git a/drivers/Kconfig b/drivers/Kconfig
+index affb5b1f..1267e848 100755
+--- a/drivers/Kconfig
++++ b/drivers/Kconfig
+@@ -211,4 +211,6 @@ source "drivers/sensors/Kconfig"
+ source "drivers/tee/Kconfig"
+ 
+ source "drivers/oppo/Kconfig"
++source "drivers/accesstokenid/Kconfig"
++
+ endmenu
+diff --git a/drivers/Makefile b/drivers/Makefile
+index 3184d26f..57d93672 100755
+--- a/drivers/Makefile
++++ b/drivers/Makefile
+@@ -180,3 +180,4 @@ obj-$(CONFIG_FPGA)		+= fpga/
+ obj-$(CONFIG_SENSORS_SSC)		+= sensors/
+ obj-$(CONFIG_TEE)		+= tee/
+ obj-$(CONFIG_OPPO)		+= oppo/
++obj-$(CONFIG_ACCESS_TOKENID)	+= accesstokenid/
+diff --git a/drivers/accesstokenid/Kconfig b/drivers/accesstokenid/Kconfig
+new file mode 100644
+index 00000000..0e55f2cd
+--- /dev/null
++++ b/drivers/accesstokenid/Kconfig
+@@ -0,0 +1,4 @@
++# SPDX-License-Identifier: GPL-2.0
++config ACCESS_TOKENID
++	bool "Access task's token"
++	default n
+diff --git a/drivers/accesstokenid/Makefile b/drivers/accesstokenid/Makefile
+new file mode 100644
+index 00000000..738a550f
+--- /dev/null
++++ b/drivers/accesstokenid/Makefile
+@@ -0,0 +1,2 @@
++# SPDX-License-Identifier: GPL-2.0-only
++obj-$(CONFIG_ACCESS_TOKENID)		+= access_tokenid.o
+diff --git a/drivers/accesstokenid/access_tokenid.c b/drivers/accesstokenid/access_tokenid.c
+new file mode 100644
+index 00000000..39e8235a
+--- /dev/null
++++ b/drivers/accesstokenid/access_tokenid.c
+@@ -0,0 +1,408 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * access_tokenid.c
++ *
++ * Copyright (C) 2022-2023 Huawei Technologies Co., Ltd. All rights reserved.
++ *
++ */
++
++#define pr_fmt(fmt) "access_token_id: " fmt
++
++#include <linux/errno.h>
++#include <linux/fs.h>
++#include <linux/miscdevice.h>
++#include <linux/module.h>
++#include <linux/rwlock.h>
++#include <linux/sched.h>
++#include <linux/slab.h>
++#include <linux/uaccess.h>
++#include "access_tokenid.h"
++
++DEFINE_RWLOCK(token_rwlock);
++#define ACCESS_TOKEN_UID KUIDT_INIT(3020)
++#define MAX_NODE_NUM 500
++#define UINT32_T_BITS 32
++
++static struct kmem_cache *g_cache = NULL;
++static struct token_perm_node *g_token_perm_root = NULL;
++static size_t g_total_node_num = 0;
++
++int access_tokenid_get_tokenid(struct file *file, void __user *uarg)
++{
++	return copy_to_user(uarg, &current->token,
++			    sizeof(current->token)) ? -EFAULT : 0;
++}
++
++static bool check_permission_for_set_tokenid(struct file *file, unsigned long long tokenid)
++{
++	kuid_t uid = current_uid();
++	struct inode *inode = file->f_inode;
++	access_tokenid_inner *tokenid_inner = (access_tokenid_inner *)&tokenid;
++
++	if (inode == NULL) {
++		pr_err("%s: file inode is null\n", __func__);
++		return false;
++	}
++
++	if (uid_eq(uid, GLOBAL_ROOT_UID) ||
++	    uid_eq(uid, inode->i_uid)) {
++		return true;
++	} else if (uid_eq(uid, NWEBSPAWN_UID) && (tokenid_inner->render_flag == 1)) {
++		return true;
++	}
++
++	return false;
++}
++
++int access_tokenid_set_tokenid(struct file *file, void __user *uarg)
++{
++	unsigned long long tmp = 0;
++
++	if (copy_from_user(&tmp, uarg, sizeof(tmp)))
++		return -EFAULT;
++
++	if (!check_permission_for_set_tokenid(file, tmp))
++		return -EPERM;
++
++	current->token = tmp;
++	return 0;
++}
++
++static bool check_permission_for_ftokenid(struct file *file)
++{
++	int i;
++	struct group_info *group_info;
++	kuid_t uid = current_uid();
++	struct inode *inode = file->f_inode;
++
++	if (inode == NULL) {
++		pr_err("%s: file inode is null\n", __func__);
++		return false;
++	}
++
++	if (uid_eq(uid, GLOBAL_ROOT_UID))
++		return true;
++
++	group_info = get_current_groups();
++	for (i = 0; i < group_info->ngroups; i++) {
++		kgid_t gid = group_info->gid[i];
++
++		if (gid_eq(gid, inode->i_gid)) {
++			put_group_info(group_info);
++			return true;
++		}
++	}
++
++	put_group_info(group_info);
++	return false;
++}
++
++int access_tokenid_get_ftokenid(struct file *file, void __user *uarg)
++{
++	if (!check_permission_for_ftokenid(file))
++		return -EPERM;
++
++	return copy_to_user(uarg, &current->ftoken,
++			    sizeof(current->ftoken)) ? -EFAULT : 0;
++}
++
++int access_tokenid_set_ftokenid(struct file *file, void __user *uarg)
++{
++	unsigned long long tmp = 0;
++
++	if (!check_permission_for_ftokenid(file))
++		return -EPERM;
++
++	if (copy_from_user(&tmp, uarg, sizeof(tmp)))
++		return -EFAULT;
++
++	current->ftoken = tmp;
++	return 0;
++}
++
++static bool check_permission_for_set_token_permission(void)
++{
++	kuid_t uid = current_uid();
++	return uid_eq(uid, ACCESS_TOKEN_UID);
++}
++
++static void add_node_to_left_tree_tail(struct token_perm_node *root_node, struct token_perm_node *node)
++{
++	if ((root_node == NULL) || (node == NULL))
++		return;
++
++	struct token_perm_node *current_node = root_node;
++	while (true) {
++		if (current_node->left == NULL) {
++			current_node->left = node;
++			break;
++		}
++		current_node = current_node->left;
++	}
++}
++
++static void find_node_by_token(struct token_perm_node *root_node, uint32_t token,
++	struct token_perm_node **target_node, struct token_perm_node **parent_node)
++{
++	*target_node = NULL;
++	*parent_node = NULL;
++	struct token_perm_node *current_node = root_node;
++	while (current_node != NULL) {
++		if (current_node->perm_data.token == token) {
++			*target_node = current_node;
++			break;
++		}
++		*parent_node = current_node;
++		if (current_node->perm_data.token > token) {
++			current_node = current_node->left;
++		} else {
++			current_node = current_node->right;
++		}
++	}
++}
++
++static int add_node_to_tree(struct token_perm_node **root_node, struct token_perm_node *node)
++{
++	if (root_node == NULL) {
++		pr_err("%s: invalid root_node.\n", __func__);
++		return -EINVAL;
++	}
++	struct token_perm_node *target_node = NULL;
++	struct token_perm_node *parent_node = NULL;
++	find_node_by_token(*root_node, node->perm_data.token, &target_node, &parent_node);
++	if (target_node != NULL) {
++		target_node->perm_data = node->perm_data;
++		return 0;
++	}
++	if (g_total_node_num >= MAX_NODE_NUM) {
++		pr_err("%s: the number of token nodes is exceeded.\n", __func__);
++		return -EDQUOT;
++	}
++	if (parent_node == NULL) {
++		*root_node = node;
++	} else if (parent_node->perm_data.token > node->perm_data.token) {
++		parent_node->left = node;
++	} else {
++		parent_node->right = node;
++	}
++	g_total_node_num++;
++	return 1;
++}
++
++static struct token_perm_node *remove_node_by_token(struct token_perm_node **root_node, uint32_t token)
++{
++	if (root_node == NULL) {
++		pr_err("%s: invalid root_node.\n", __func__);
++		return NULL;
++	}
++	struct token_perm_node *target_node = NULL;
++	struct token_perm_node *parent_node = NULL;
++	find_node_by_token(*root_node, token, &target_node, &parent_node);
++	if (target_node == NULL) {
++		pr_err("%s: target token to be removed not found.\n", __func__);
++		return NULL;
++	}
++
++	struct token_perm_node **new_node_addr = NULL;
++	if (parent_node == NULL) {
++		new_node_addr = root_node;
++	} else if (parent_node->perm_data.token > token) {
++		new_node_addr = &(parent_node->left);
++	} else {
++		new_node_addr = &(parent_node->right);
++	}
++	if (target_node->right != NULL) {
++		*new_node_addr = target_node->right;
++		add_node_to_left_tree_tail(target_node->right, target_node->left);
++	} else {
++		*new_node_addr = target_node->left;
++	}
++	g_total_node_num--;
++	return target_node;
++}
++
++int access_tokenid_add_permission(struct file *file, void __user *uarg)
++{
++	if (!check_permission_for_set_token_permission())
++		return -EPERM;
++
++	struct token_perm_node *node = kmem_cache_zalloc(g_cache, GFP_KERNEL);
++	if (node == NULL)
++		return -ENOMEM;
++	if (copy_from_user(&(node->perm_data), uarg, sizeof(ioctl_add_perm_data))) {
++		kmem_cache_free(g_cache, node);
++		return -EFAULT;
++	}
++
++	write_lock(&token_rwlock);
++	int ret = add_node_to_tree(&g_token_perm_root, node);
++	write_unlock(&token_rwlock);
++	if (ret <= 0) {
++		kmem_cache_free(g_cache, node);
++		return ret;
++	}
++	return 0;
++}
++
++int access_tokenid_remove_permission(struct file *file, void __user *uarg)
++{
++	if (!check_permission_for_set_token_permission())
++		return -EPERM;
++
++	uint32_t token = 0;
++	if (copy_from_user(&token, uarg, sizeof(token)))
++		return -EFAULT;
++
++	write_lock(&token_rwlock);
++	struct token_perm_node *target_node = remove_node_by_token(&g_token_perm_root, token);
++	if (target_node != NULL)
++		kmem_cache_free(g_cache, target_node);
++	write_unlock(&token_rwlock);
++
++	return 0;
++}
++
++int access_tokenid_set_permission(struct file *file, void __user *uarg)
++{
++	if (!check_permission_for_set_token_permission())
++		return -EPERM;
++
++	ioctl_set_get_perm_data set_perm_data;
++	if (copy_from_user(&set_perm_data, uarg, sizeof(set_perm_data)))
++		return -EFAULT;
++
++	uint32_t idx = set_perm_data.op_code / UINT32_T_BITS;
++	if (idx >= MAX_PERM_GROUP_NUM) {
++		pr_err("%s: invalid op_code.\n", __func__);
++		return -EINVAL;
++	}
++
++	struct token_perm_node *target_node = NULL;
++	struct token_perm_node *parent_node = NULL;
++	write_lock(&token_rwlock);
++	find_node_by_token(g_token_perm_root, set_perm_data.token, &target_node, &parent_node);
++	if (target_node == NULL) {
++		write_unlock(&token_rwlock);
++		pr_err("%s: token not found.\n", __func__);
++		return -ENODATA;
++	}
++	uint32_t bit_idx = set_perm_data.op_code % UINT32_T_BITS;
++	if (set_perm_data.is_granted) {
++		target_node->perm_data.perm[idx] |= (uint32_t)0x01 << bit_idx;
++	} else {
++		target_node->perm_data.perm[idx] &= ~((uint32_t)0x01 << bit_idx);
++	}
++	write_unlock(&token_rwlock);
++	return 0;
++}
++
++int access_tokenid_get_permission(struct file *file, void __user *uarg)
++{
++	ioctl_set_get_perm_data get_perm_data;
++	if (copy_from_user(&get_perm_data, uarg, sizeof(get_perm_data)))
++		return -EFAULT;
++
++	uint32_t idx = get_perm_data.op_code / UINT32_T_BITS;
++	if (idx >= MAX_PERM_GROUP_NUM) {
++		pr_err("%s: invalid op_code.\n", __func__);
++		return -EINVAL;
++	}
++
++	struct token_perm_node *target_node = NULL;
++	struct token_perm_node *parent_node = NULL;
++	read_lock(&token_rwlock);
++	find_node_by_token(g_token_perm_root, get_perm_data.token, &target_node, &parent_node);
++	if (target_node == NULL) {
++		read_unlock(&token_rwlock);
++		return -ENODATA;
++	}
++
++	uint32_t bit_idx = get_perm_data.op_code % UINT32_T_BITS;
++	int ret = (target_node->perm_data.perm[idx] & ((uint32_t)0x01 << bit_idx)) >> bit_idx;
++	read_unlock(&token_rwlock);
++	return ret;
++}
++
++typedef int (*access_token_id_func)(struct file *file, void __user *arg);
++
++static access_token_id_func g_func_array[ACCESS_TOKENID_MAX_NR] = {
++	NULL, /* reserved */
++	access_tokenid_get_tokenid,
++	access_tokenid_set_tokenid,
++	access_tokenid_get_ftokenid,
++	access_tokenid_set_ftokenid,
++	access_tokenid_add_permission,
++	access_tokenid_remove_permission,
++	access_tokenid_get_permission,
++	access_tokenid_set_permission,
++};
++
++static long access_tokenid_ioctl(struct file *file, unsigned int cmd,
++				 unsigned long arg)
++{
++	void __user *uarg = (void __user *)arg;
++	unsigned int func_cmd = _IOC_NR(cmd);
++
++	if (uarg == NULL) {
++		pr_err("%s: invalid user uarg\n", __func__);
++		return -EINVAL;
++	}
++
++	if (_IOC_TYPE(cmd) != ACCESS_TOKEN_ID_IOCTL_BASE) {
++		pr_err("%s: access tokenid magic fail, TYPE=%d\n",
++		       __func__, _IOC_TYPE(cmd));
++		return -EINVAL;
++	}
++
++	if (func_cmd >= ACCESS_TOKENID_MAX_NR) {
++		pr_err("%s: access tokenid cmd error, cmd:%d\n",
++			__func__, func_cmd);
++		return -EINVAL;
++	}
++
++	if (g_func_array[func_cmd])
++		return (*g_func_array[func_cmd])(file, uarg);
++
++	return -EINVAL;
++}
++
++static const struct file_operations access_tokenid_fops = {
++	.owner		= THIS_MODULE,
++	.unlocked_ioctl	= access_tokenid_ioctl,
++	.compat_ioctl	= access_tokenid_ioctl,
++};
++
++static struct miscdevice access_tokenid_device = {
++	.minor	= MISC_DYNAMIC_MINOR,
++	.name	= "access_token_id",
++	.fops	= &access_tokenid_fops,
++};
++
++static int access_tokenid_init_module(void)
++{
++	int err;
++
++	err = misc_register(&access_tokenid_device);
++	if (err < 0) {
++		pr_err("access_tokenid register failed\n");
++		return err;
++	}
++
++	g_cache = kmem_cache_create("access_token_node", sizeof(struct token_perm_node), 0, SLAB_HWCACHE_ALIGN, NULL);
++	if (g_cache == NULL) {
++		pr_err("access_tokenid kmem_cache create failed\n");
++		return -ENOMEM;
++	}
++	pr_info("access_tokenid init success\n");
++	return 0;
++}
++
++static void access_tokenid_exit_module(void)
++{
++	kmem_cache_destroy(g_cache);
++	misc_deregister(&access_tokenid_device);
++}
++
++/* module entry points */
++module_init(access_tokenid_init_module);
++module_exit(access_tokenid_exit_module);
+diff --git a/drivers/accesstokenid/access_tokenid.h b/drivers/accesstokenid/access_tokenid.h
+new file mode 100644
+index 00000000..7eb3119e
+--- /dev/null
++++ b/drivers/accesstokenid/access_tokenid.h
+@@ -0,0 +1,73 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * access_tokenid.h
++ *
++ * Copyright (C) 2022-2023 Huawei Technologies Co., Ltd. All rights reserved.
++ *
++ */
++
++#ifndef _ACCESS_TOKEN_ID_H
++#define _ACCESS_TOKEN_ID_H
++
++#include <linux/ioctl.h>
++#include <linux/types.h>
++
++#define	ACCESS_TOKEN_ID_IOCTL_BASE	'A'
++#define MAX_PERM_GROUP_NUM 64
++
++enum {
++	GET_TOKEN_ID = 1,
++	SET_TOKEN_ID,
++	GET_FTOKEN_ID,
++	SET_FTOKEN_ID,
++	ADD_PERMISSIONS,
++	REMOVE_PERMISSIONS,
++	GET_PERMISSION,
++	SET_PERMISSION,
++	ACCESS_TOKENID_MAX_NR
++};
++
++typedef struct {
++	unsigned int token_uniqueid : 20;
++	unsigned int res : 5;
++	unsigned int render_flag : 1;
++	unsigned int dlp_flag : 1;
++	unsigned int type : 2;
++	unsigned int version : 3;
++} access_tokenid_inner;
++
++typedef struct {
++	uint32_t token;
++	uint32_t op_code;
++	bool is_granted;
++} ioctl_set_get_perm_data;
++
++typedef struct {
++	uint32_t token;
++	uint32_t perm[MAX_PERM_GROUP_NUM];
++} ioctl_add_perm_data;
++
++struct token_perm_node {
++	ioctl_add_perm_data perm_data;
++	struct token_perm_node *left;
++	struct token_perm_node *right;
++};
++
++#define	ACCESS_TOKENID_GET_TOKENID \
++	_IOR(ACCESS_TOKEN_ID_IOCTL_BASE, GET_TOKEN_ID, unsigned long long)
++#define	ACCESS_TOKENID_SET_TOKENID \
++	_IOW(ACCESS_TOKEN_ID_IOCTL_BASE, SET_TOKEN_ID, unsigned long long)
++#define	ACCESS_TOKENID_GET_FTOKENID \
++	_IOR(ACCESS_TOKEN_ID_IOCTL_BASE, GET_FTOKEN_ID, unsigned long long)
++#define	ACCESS_TOKENID_SET_FTOKENID \
++	_IOW(ACCESS_TOKEN_ID_IOCTL_BASE, SET_FTOKEN_ID, unsigned long long)
++#define	ACCESS_TOKENID_ADD_PERMISSIONS \
++	_IOW(ACCESS_TOKEN_ID_IOCTL_BASE, ADD_PERMISSIONS, ioctl_add_perm_data)
++#define	ACCESS_TOKENID_REMOVE_PERMISSIONS \
++	_IOW(ACCESS_TOKEN_ID_IOCTL_BASE, REMOVE_PERMISSIONS, uint32_t)
++#define	ACCESS_TOKENID_GET_PERMISSION \
++	_IOW(ACCESS_TOKEN_ID_IOCTL_BASE, GET_PERMISSION, ioctl_set_get_perm_data)
++#define	ACCESS_TOKENID_SET_PERMISSION \
++	_IOW(ACCESS_TOKEN_ID_IOCTL_BASE, SET_PERMISSION, ioctl_set_get_perm_data)
++
++#endif /* _ACCESS_TOKEN_ID_H */
+diff --git a/drivers/android/binder.c b/drivers/android/binder.c
+index 01056848..87f5820f 100644
+--- a/drivers/android/binder.c
++++ b/drivers/android/binder.c
+@@ -635,6 +635,9 @@ struct binder_thread {
+ 	atomic_t tmp_ref;
+ 	bool is_dead;
+ 	struct task_struct *task;
++#ifdef CONFIG_ACCESS_TOKENID
++	struct access_token tokens;
++#endif
+ };
+ 
+ struct binder_transaction {
+@@ -655,6 +658,10 @@ struct binder_transaction {
+ 	struct binder_priority	saved_priority;
+ 	bool    set_priority_called;
+ 	kuid_t	sender_euid;
++#ifdef CONFIG_ACCESS_TOKENID
++	u64	sender_tokenid;
++	u64	first_tokenid;
++#endif
+ 	/**
+ 	 * @lock:  protects @from, @to_proc, and @to_thread
+ 	 *
+@@ -3111,6 +3118,10 @@ static void binder_transaction(struct binder_proc *proc,
+ 	else
+ 		t->from = NULL;
+ 	t->sender_euid = task_euid(proc->tsk);
++#ifdef CONFIG_ACCESS_TOKENID
++	t->sender_tokenid = current->token;
++	t->first_tokenid = current->ftoken;
++#endif
+ 	t->to_proc = target_proc;
+ 	t->to_thread = target_thread;
+ 	t->code = tr->code;
+@@ -4324,6 +4335,12 @@ static int binder_thread_read(struct binder_proc *proc,
+ 		if (t_from)
+ 			binder_thread_dec_tmpref(t_from);
+ 		t->buffer->allow_user_free = 1;
++#ifdef CONFIG_ACCESS_TOKENID
++		binder_inner_proc_lock(thread->proc);
++		thread->tokens.sender_tokenid = t->sender_tokenid;
++		thread->tokens.first_tokenid = t->first_tokenid;
++		binder_inner_proc_unlock(thread->proc);
++#endif
+ 		if (cmd == BR_TRANSACTION && !(t->flags & TF_ONE_WAY)) {
+ 			binder_inner_proc_lock(thread->proc);
+ 			t->to_parent = thread->transaction_stack;
+@@ -4809,6 +4826,39 @@ static long binder_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+ 		}
+ 		break;
+ 	}
++	case BINDER_FEATURE_SET: {
++		struct binder_feature_set features;
++
++		if (size != sizeof(features)) {
++			ret = -EINVAL;
++			goto err;
++		}
++		features.feature_set = IS_ENABLED(CONFIG_ACCESS_TOKENID) ? 1 : 0;
++		if (copy_to_user(ubuf, &features, sizeof(features))) {
++			ret = -EFAULT;
++			goto err;
++		}
++		break;
++	}
++#ifdef CONFIG_ACCESS_TOKENID
++	case BINDER_GET_ACCESS_TOKEN: {
++		struct access_token tokens = { 0 };
++
++		if (size != sizeof(tokens)) {
++			ret = -EINVAL;
++			goto err;
++		}
++		binder_inner_proc_lock(proc);
++		tokens.sender_tokenid = thread->tokens.sender_tokenid;
++		tokens.first_tokenid = thread->tokens.first_tokenid;
++		binder_inner_proc_unlock(proc);
++		if (copy_to_user(ubuf, &tokens, sizeof(tokens))) {
++			ret = -EFAULT;
++			goto err;
++		}
++		break;
++	}
++#endif
+ 	case BINDER_GET_NODE_DEBUG_INFO: {
+ 		struct binder_node_debug_info info;
+ 
+diff --git a/drivers/input/touchscreen/cyttsp5/cyttsp5_mt_common.c b/drivers/input/touchscreen/cyttsp5/cyttsp5_mt_common.c
+index 365c41b8..27caad47 100755
+--- a/drivers/input/touchscreen/cyttsp5/cyttsp5_mt_common.c
++++ b/drivers/input/touchscreen/cyttsp5/cyttsp5_mt_common.c
+@@ -439,18 +439,6 @@ static int cyttsp5_mt_wake_attention(struct device *dev)
+ 
+ 	mutex_lock(&md->mt_lock);
+ #ifdef CONFIG_OPPO
+-	input_mt_report_slot_state(md->input, MT_TOOL_FINGER, 1);
+-	input_report_key(md->input, BTN_TOUCH, CY_BTN_PRESSED);
+-	input_report_key(md->input, BTN_TOOL_FINGER, CY_BTN_PRESSED);
+-	input_report_key(md->input, BTN_TOOL_PEN, CY_BTN_RELEASED);
+-	input_report_abs(md->input, ABS_MT_POSITION_X, 100);
+-	input_report_abs(md->input, ABS_MT_POSITION_Y, 100);
+-	input_sync(md->input);
+-	msleep(300);
+-	input_report_key(md->input, BTN_TOUCH, CY_BTN_RELEASED);
+-	input_report_key(md->input, BTN_TOOL_FINGER, CY_BTN_RELEASED);
+-	input_report_key(md->input, BTN_TOOL_PEN, CY_BTN_RELEASED);
+-	input_sync(md->input);
+ 	input_report_key(md->input, KEY_WAKEUP, 1);
+ 	input_report_key(md->input, KEY_WAKEUP, 0);
+ 	input_sync(md->input);
+diff --git a/drivers/input/touchscreen/cyttsp5/cyttsp5_mtb.c b/drivers/input/touchscreen/cyttsp5/cyttsp5_mtb.c
+index d5f51e9c..ea1dc621 100755
+--- a/drivers/input/touchscreen/cyttsp5/cyttsp5_mtb.c
++++ b/drivers/input/touchscreen/cyttsp5/cyttsp5_mtb.c
+@@ -42,6 +42,7 @@ static void cyttsp5_final_sync(struct input_dev *input, int max_slots,
+ 		input_mt_report_slot_state(input, MT_TOOL_FINGER, false);
+ 	}
+ 
++	input_mt_sync_frame(input);
+ 	input_sync(input);
+ }
+ 
+@@ -70,12 +71,14 @@ static void cyttsp5_report_slot_liftoff(struct cyttsp5_mt_data *md,
+ 		input_mt_report_slot_state(md->input,
+ 			MT_TOOL_FINGER, false);
+ 	}
++	input_mt_sync_frame(md->input);
+ }
+ 
+ static int cyttsp5_input_register_device(struct input_dev *input, int max_slots)
+ {
+ #if (KERNEL_VERSION(3, 7, 0) <= LINUX_VERSION_CODE)
+-	input_mt_init_slots(input, max_slots, 0);
++	/* INPUT_MT_DIRECT: advertise BTN_TOUCH, OpenHarmony requires it */
++	input_mt_init_slots(input, max_slots, INPUT_MT_DIRECT);
+ #else
+ 	input_mt_init_slots(input, max_slots);
+ #endif
+diff --git a/drivers/power/reset/msm-poweroff.c b/drivers/power/reset/msm-poweroff.c
+index b492d46d..bd145a7f 100755
+--- a/drivers/power/reset/msm-poweroff.c
++++ b/drivers/power/reset/msm-poweroff.c
+@@ -286,6 +286,14 @@ static void halt_spmi_pmic_arbiter(void)
+ static void msm_restart_prepare(const char *cmd)
+ {
+ 	bool need_warm_reset = false;
++
++	/*
++	 * OpenHarmony starts from the recovery partition. A plain restart would
++	 * start the stock system, which cannot use our userdata.
++	 */
++	if (!in_panic && (cmd == NULL || cmd[0] == '\0'))
++		cmd = "recovery";
++
+ #ifdef CONFIG_QCOM_DLOAD_MODE
+ 	/* Write download mode flags if we're panic'ing
+ 	 * Write download mode flags if restart_mode says so
+@@ -419,10 +427,11 @@ static void msm_restart_prepare(const char *cmd)
+ 		} else {
+ #ifdef CONFIG_OPPO
+ // WSW.BSP.kernel modify all the reboot mode as hardware reboot
++			/* unknown reasons too, see the top of this function */
+ 			qpnp_pon_set_restart_reason(
+-				PON_RESTART_REBOOT_NORMAL);
++				PON_RESTART_REASON_RECOVERY);
+ #endif
+-			__raw_writel(0x77665501, restart_reason);
++			__raw_writel(0x77665502, restart_reason);
+ 		}
+ 	}
+ #ifdef CONFIG_OPPO
+diff --git a/drivers/video/fbdev/msm/mdp3_ctrl.c b/drivers/video/fbdev/msm/mdp3_ctrl.c
+index 009dda39..fe2c4bd6 100644
+--- a/drivers/video/fbdev/msm/mdp3_ctrl.c
++++ b/drivers/video/fbdev/msm/mdp3_ctrl.c
+@@ -1329,6 +1329,13 @@ int mdp3_ctrl_reset(struct msm_fb_data_type *mfd)
+ 
+ 	mdp3_ctrl_intf_init(mfd, mdp3_session->intf);
+ 	mdp3_ctrl_dma_init(mfd, mdp3_dma);
++	/*
++	 * During continuous splash dma_init only records the source format, it
++	 * does not program it. Have the next update do so, or the hardware
++	 * keeps scanning out with the bootloader's RGB888 format and stride.
++	 */
++	if (mdp3_session->in_splash_screen)
++		mdp3_dma->update_src_cfg = true;
+ 	mdp3_ppp_init();
+ 	mdp3_ctrl_pp_resume(mfd);
+ 	if (vsync_client.handler)
+diff --git a/include/linux/sched.h b/include/linux/sched.h
+index 009ed0a7..de28754b 100644
+--- a/include/linux/sched.h
++++ b/include/linux/sched.h
+@@ -2149,6 +2149,11 @@ struct task_struct {
+ 	struct tlbflush_unmap_batch tlb_ubc;
+ #endif
+ 
++#ifdef CONFIG_ACCESS_TOKENID
++	u64 token;
++	u64 ftoken;
++#endif
++
+ 	struct rcu_head rcu;
+ 
+ 	/*
+diff --git a/include/linux/uidgid.h b/include/linux/uidgid.h
+index 25e9d921..cc43d5e0 100644
+--- a/include/linux/uidgid.h
++++ b/include/linux/uidgid.h
+@@ -57,6 +57,8 @@ static inline gid_t __kgid_val(kgid_t gid)
+ #define INVALID_UID KUIDT_INIT(-1)
+ #define INVALID_GID KGIDT_INIT(-1)
+ 
++#define NWEBSPAWN_UID KUIDT_INIT(3081)
++
+ static inline bool uid_eq(kuid_t left, kuid_t right)
+ {
+ 	return __kuid_val(left) == __kuid_val(right);
+diff --git a/include/uapi/linux/android/binder.h b/include/uapi/linux/android/binder.h
+index 5539933b..771571fd 100644
+--- a/include/uapi/linux/android/binder.h
++++ b/include/uapi/linux/android/binder.h
+@@ -255,6 +255,19 @@ struct binder_node_debug_info {
+ #define BINDER_VERSION			_IOWR('b', 9, struct binder_version)
+ #define BINDER_GET_NODE_DEBUG_INFO	_IOWR('b', 11, struct binder_node_debug_info)
+ 
++struct binder_feature_set {
++	__u64 feature_set;
++};
++
++struct access_token {
++	__u64 sender_tokenid;
++	__u64 first_tokenid;
++	__u64 reserved[2];
++};
++
++#define BINDER_FEATURE_SET      _IOWR('b', 30, struct binder_feature_set)
++#define BINDER_GET_ACCESS_TOKEN _IOWR('b', 31, struct access_token)
++
+ /*
+  * NOTE: Two special error codes you should check for when calling
+  * in to the driver are:
+diff --git a/kernel/fork.c b/kernel/fork.c
+index 7929fe75..86f2ab35 100644
+--- a/kernel/fork.c
++++ b/kernel/fork.c
+@@ -1606,6 +1606,11 @@ static __latent_entropy struct task_struct *copy_process(
+ 	task_io_accounting_init(&p->ioac);
+ 	acct_clear_integrals(p);
+ 
++#ifdef CONFIG_ACCESS_TOKENID
++	p->token = current->token;
++	p->ftoken = 0;
++#endif
++
+ 	posix_cpu_timers_init(p);
+ 
+ 	p->start_time = ktime_get_ns();

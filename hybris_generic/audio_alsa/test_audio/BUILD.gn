@@ -22,8 +22,8 @@ ohos_executable("test_audio") {
 
   install_enable = true
   install_images = [ "system" ]
-  part_name = "device_hybris_generic"
-  subsystem_name = "device_hybris_generic"
+  part_name = "device_${device_name}"
+  subsystem_name = "device_${device_name}"
 }
 
 group("test_audio_group") {

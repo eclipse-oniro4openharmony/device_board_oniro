@@ -1,0 +1,6 @@
+# Copyright (c) 2026 Eclipse Oniro for OpenHarmony contributors.
+# SPDX-License-Identifier: Apache-2.0
+
+# A board of its own only so that the build gets its own output directory
+# (out/<board>); everything comes from hybris_generic.
+import("//device/board/oniro/hybris_generic/device.gni")

@@ -1,0 +1,32 @@
+{
+    "name": "@ohos/device_hybris_watch",
+    "version": "3.1",
+    "license": "Apache License 2.0",
+    "private": false,
+    "scripts": {},
+    "dirs": [
+        ""
+    ],
+    "component": {
+        "name": "device_hybris_watch",
+        "subsystem": "device_hybris_watch",
+        "syscap": [],
+        "features": [],
+        "deps": {
+            "components": [
+                "hilog",
+                "init"
+            ],
+            "third_party": [
+                "alsa-lib",
+                "libhybris"
+            ]
+        },
+        "build": {
+            "sub_component": [
+                "//device/board/oniro/hybris_generic:hybris_generic_group"
+            ],
+            "test": []
+        }
+    }
+}

@@ -16,8 +16,8 @@ ohos_executable("androidd") {
   ]
   install_enable = true
   install_images = [ "system" ]
-  part_name = "device_hybris_generic"
-  subsystem_name = "device_hybris_generic"
+  part_name = "device_${device_name}"
+  subsystem_name = "device_${device_name}"
 }
 
 # Phase N9.2 — native-boot replacement for the Android `wmt_loader`
@@ -36,8 +36,8 @@ ohos_executable("wmtdetect_init") {
   ]
   install_enable = true
   install_images = [ "system" ]
-  part_name = "device_hybris_generic"
-  subsystem_name = "device_hybris_generic"
+  part_name = "device_${device_name}"
+  subsystem_name = "device_${device_name}"
 }
 
 # Phase N4 — init service definition.  Started on post-fs-data so that
@@ -47,8 +47,8 @@ ohos_prebuilt_etc("androidd_cfg") {
   source = "./androidd.cfg"
   install_images = [ "system" ]
   relative_install_dir = "init"
-  part_name = "device_hybris_generic"
-  subsystem_name = "device_hybris_generic"
+  part_name = "device_${device_name}"
+  subsystem_name = "device_${device_name}"
 }
 
 group("androidd_group") {

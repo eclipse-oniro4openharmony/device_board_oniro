@@ -1,0 +1,35 @@
+# HAL services OpenHarmony uses on the watch. Everything else in
+# /vendor/etc/init stays off (radio, DRM, keymaster, OPPO factory services).
+service hwservicemanager /system/bin/hwservicemanager
+    setenv LD_PRELOAD /system/lib/libselinux_stubs.so
+    class core
+
+service servicemanager /system/bin/servicemanager
+    setenv LD_PRELOAD /system/lib/libselinux_stubs.so
+    class core
+
+# /vendor/bin/vndservicemanager may not preload a library from /system, and
+# aborts without the stubs (no SELinux here). servicemanager is the same
+# program. The composer waits for it.
+service vndservicemanager /system/bin/servicemanager /dev/vndbinder
+    setenv LD_PRELOAD /system/lib/libselinux_stubs.so
+    class core
+
+service vendor.gralloc-2-0 /vendor/bin/hw/android.hardware.graphics.allocator@2.0-service
+    class hal
+
+service vendor.hwcomposer-2-1 /vendor/bin/hw/android.hardware.graphics.composer@2.1-service
+    class hal
+
+service vendor.light-hal-2-0 /vendor/bin/hw/android.hardware.light@2.0-service
+    class hal
+
+# Moves messages between the sensor hub chip and /dev/std_sns, which the
+# OpenHarmony sensor driver reads itself (hybris.sensor.backend=mcuhub). The
+# Android sensor HAL must stay off: it would take the samples away.
+service deamonserver /system/bin/deamonserver
+    setenv LD_PRELOAD /system/lib/libselinux_stubs.so
+    class hal
+
+service vendor.bluetooth-1-0 /vendor/bin/hw/android.hardware.bluetooth@1.0-service-qti
+    class hal

@@ -9,6 +9,8 @@ the Oniro Project:
 | `emulator_arm64` | QEMU virtual device | The **Oniro Emulator** for `arm64` hosts: Apple Silicon Macs (HVF) and arm64 Linux (KVM). |
 | `emulator_watch_x86_64` | QEMU virtual device | The **Oniro Watch Emulator**: a round wearable with a crown and its own watch interface. See [Watch emulator](#-watch-emulator). |
 | `hybris_generic` | Volla Phone X23, Volla Phone Plinius | Oniro booting **natively** on MediaTek hardware via libhybris. See [Volla phones](#oniro-on-volla-phones-hybris_generic-target). |
+| `hybris_watch` | Oppo Watch 41 mm (`beluga`) | 32-bit watch build on the stock Android 9 vendor, at an early stage. See [its README](hybris_generic/kernel/beluga/README.md). |
+| `emulator_watch_arm` | QEMU virtual device | The same 32-bit userspace in the emulator, to test the port without a watch. |
 
 These BSPs enable developers to build and deploy Oniro on supported hardware.
 

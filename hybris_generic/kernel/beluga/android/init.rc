@@ -1,0 +1,19 @@
+# Minimal Android init for the HAL services only (no zygote, no framework).
+# Based on AsteroidOS's android-init for this watch (meta-smartwatch).
+import /vendor/etc/init/hals.rc
+
+on init
+    mkdir /mnt/vendor 0755 root system
+    symlink /persist_ro /mnt/vendor/persist
+    write /dev/wcnss_wlan 1
+    write /sys/kernel/boot_adsp/boot 1
+    mkdir /dev/graphics
+    symlink /dev/fb0 /dev/graphics/fb0
+    setprop sys.hwc.gpu_perf_mode 1
+    write /sys/class/leds/vibrator/trigger "transient"
+    load_system_props
+    chmod 0666 /dev/hwbinder
+    chmod 0666 /dev/vndbinder
+    mkdir /data/vendor 0771 system system
+    class_start core
+    class_start hal

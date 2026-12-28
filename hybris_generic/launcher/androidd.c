@@ -1011,6 +1011,14 @@ static void apex_info_list_write(void)
  * launcher restart works without OHOS-side cleanup. */
 static int create_binderfs_device(const char *name)
 {
+    /* Kernels before 5.0 have no binderfs (the 4.9 Oppo Watch): the nodes
+     * come from CONFIG_ANDROID_BINDER_DEVICES and init.<device>.cfg links
+     * them under /dev/binderfs. */
+    char node[PATH_MAX];
+    snprintf(node, sizeof node, "/dev/binderfs/%s", name);
+    if (access(BINDERFS_CONTROL, F_OK) < 0 && access(node, F_OK) == 0)
+        return 0;
+
     int fd = open(BINDERFS_CONTROL, O_RDWR | O_CLOEXEC);
     if (fd < 0) {
         logmsg("open %s: %s", BINDERFS_CONTROL, strerror(errno));
@@ -1148,6 +1156,56 @@ static void overlay_edited(const char *path, void (*edit)(const char *, FILE *),
         logmsg("selinux overlay: bind %s: %s", path, strerror(errno));
     else
         logmsg("selinux overlay: %s", path);
+}
+
+/* An Android 9 guest runs no ueventd here (its /init would have to be the
+ * stock one), so its private /dev gets the host's character and block nodes,
+ * with the owner and mode OHOS gave them.  Symlinks are copied as they are.
+ * Nodes that appear later (a module loaded after boot) are not followed. */
+static void clone_dev_nodes(const char *rel, int depth)
+{
+    char src[PATH_MAX];
+    snprintf(src, sizeof src, "/dev%s", rel);
+    DIR *d = opendir(src);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
+            continue;
+        char crel[PATH_MAX], from[PATH_MAX], to[PATH_MAX];
+        snprintf(crel, sizeof crel, "%s/%s", rel, e->d_name);
+        snprintf(from, sizeof from, "/dev%s", crel);
+        snprintf(to, sizeof to, ANDROID_ROOT "/dev%s", crel);
+        struct stat st;
+        if (lstat(from, &st) < 0)
+            continue;
+        if (S_ISCHR(st.st_mode) || S_ISBLK(st.st_mode)) {
+            if (mknod(to, st.st_mode, st.st_rdev) == 0) {
+                (void)!chown(to, st.st_uid, st.st_gid);
+                chmod(to, st.st_mode & 07777);
+            }
+        } else if (S_ISLNK(st.st_mode)) {
+            char tgt[PATH_MAX];
+            ssize_t n = readlink(from, tgt, sizeof tgt - 1);
+            if (n > 0) {
+                tgt[n] = '\0';
+                (void)!symlink(tgt, to);
+            }
+        } else if (S_ISDIR(st.st_mode) && depth > 0) {
+            static const char *const skip[] = {
+                "/pts", "/shm", "/socket", "/binderfs", "/__properties__",
+                "/__parameters__", "/usb-ffs", "/memcg", "/cpuset", "/cpuctl",
+            };
+            int skipped = 0;
+            for (size_t i = 0; i < sizeof skip / sizeof skip[0]; ++i)
+                skipped |= !strcmp(crel, skip[i]);
+            if (skipped)
+                continue;
+            mkdir(to, 0755);
+            clone_dev_nodes(crel, depth - 1);
+        }
+    }
+    closedir(d);
 }
 
 /* Runs after the chroot, so paths are the container's own. */
@@ -1564,7 +1622,25 @@ static int child_main(void *arg)
     setenv("ANDROID_ROOT",   "/system", 1);
     setenv("ANDROID_DATA",   "/data",   1);
     setenv("ANDROID_VENDOR", "/vendor", 1);
-    if (!bootconfig_androidboot) {
+    char guest_hw[64] = "";
+    (void)cmdline_hardware(guest_hw, sizeof guest_hw);
+    if (strcmp(guest_hw, "beluga") == 0) {
+        /* Oppo Watch: Android 9.  Its init takes the second stage from the
+         * environment, reads androidboot.* from the kernel command line,
+         * and waits for ueventd's marker file. */
+        setenv("INIT_SECOND_STAGE", "true", 1);
+        /* The first stage we skip also hands over these two; init builds a
+         * std::string from each without a check and crashes on NULL. */
+        struct timespec now = { 0 };
+        clock_gettime(CLOCK_BOOTTIME, &now);
+        char started[32];
+        snprintf(started, sizeof started, "%lld",
+                 now.tv_sec * 1000000000LL + now.tv_nsec);
+        setenv("INIT_STARTED_AT", started, 1);
+        setenv("INIT_SELINUX_TOOK", "0", 1);
+        clone_dev_nodes("", 5);
+        touch_file(ANDROID_ROOT "/dev/.coldboot_done");
+    } else if (!bootconfig_androidboot) {
         setenv("androidboot.hardware",          "mt6789",     1);
         setenv("androidboot.selinux",           "permissive", 1);
         setenv("androidboot.veritymode",        "disabled",   1);
@@ -1998,6 +2074,22 @@ static pid_t find_proc_by_comm(const char *comm)
     return found;
 }
 
+/* True while pid still is the process called comm: one read instead of a walk
+ * over all of /proc, which is what the supervisor would do three times a second. */
+static int proc_has_comm(pid_t pid, const char *comm)
+{
+    char path[64], buf[32];
+    snprintf(path, sizeof path, "/proc/%d/comm", (int)pid);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    ssize_t n = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    if (n <= 0) return 0;
+    buf[n] = 0;
+    if (buf[n - 1] == '\n') buf[n - 1] = 0;
+    return !strcmp(buf, comm);
+}
+
 static void composer_supervisor(pid_t child_pid)
 {
     if (guest_sh(child_pid, GUEST_HIDL_COMPOSER_CHECK) != 0) {
@@ -2010,6 +2102,10 @@ static void composer_supervisor(pid_t child_pid)
     for (;;) {
         if (kill(child_pid, 0) < 0 && errno == ESRCH)
             return;
+        if (last > 0 && proc_has_comm(last, COMPOSER_HOST_COMM)) {
+            usleep(300 * 1000);
+            continue;
+        }
         pid_t cur = find_proc_by_comm(COMPOSER_HOST_COMM);
         if (cur != last) {
             time_t now = time(NULL);
@@ -2351,7 +2447,7 @@ int main(int argc, char **argv)
     /* Pre-flight: binderfs must already be mounted (handled by
      * init.x23.cfg pre-init).  If not, fail fast — there's no clean way
      * to bring it up from inside a service. */
-    if (access(BINDERFS_CONTROL, F_OK) < 0)
+    if (access(BINDERFS_CONTROL, F_OK) < 0 && access(ANDROID_BINDER, F_OK) < 0)
         die("%s missing — is binderfs mounted? "
             "(check init.x23.cfg pre-init)", BINDERFS_CONTROL);
 

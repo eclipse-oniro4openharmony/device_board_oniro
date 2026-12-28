@@ -27,8 +27,8 @@ ohos_prebuilt_etc("hybris_input_caps") {
   source = "z_multimodalinput_caps.cfg"
   relative_install_dir = "init"
   install_images = [ "system" ]
-  part_name = "device_hybris_generic"
-  subsystem_name = "device_hybris_generic"
+  part_name = "device_${device_name}"
+  subsystem_name = "device_${device_name}"
 }
 
 group("hybris_input_caps_group") {
@@ -39,8 +39,8 @@ ohos_prebuilt_etc("hybris_hdcd_autostart") {
   source = "z_hdcd_autostart.cfg"
   relative_install_dir = "init"
   install_images = [ "system" ]
-  part_name = "device_hybris_generic"
-  subsystem_name = "device_hybris_generic"
+  part_name = "device_${device_name}"
+  subsystem_name = "device_${device_name}"
 }
 
 group("hybris_hdcd_autostart_group") {
@@ -51,8 +51,8 @@ ohos_prebuilt_etc("hybris_device_node_perms") {
   source = "z_device_node_perms.cfg"
   relative_install_dir = "init"
   install_images = [ "system" ]
-  part_name = "device_hybris_generic"
-  subsystem_name = "device_hybris_generic"
+  part_name = "device_${device_name}"
+  subsystem_name = "device_${device_name}"
 }
 
 group("hybris_device_node_perms_group") {
@@ -69,8 +69,8 @@ ohos_prebuilt_etc("hybris_composer_gate") {
   source = "z_composer_host_gate.cfg"
   relative_install_dir = "init"
   install_images = [ "system" ]
-  part_name = "device_hybris_generic"
-  subsystem_name = "device_hybris_generic"
+  part_name = "device_${device_name}"
+  subsystem_name = "device_${device_name}"
 }
 
 group("hybris_composer_gate_group") {
